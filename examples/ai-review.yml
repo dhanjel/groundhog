@@ -8,12 +8,16 @@ name: AI Code Review
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  issue_comment:
+    types: [created]
 
 jobs:
   ai-review:
     runs-on: ubuntu-latest
-    # Only review PRs, not draft PRs
-    if: github.event.pull_request.draft == false
+    # Only review PRs, not draft PRs; also run on issue comments
+    if: |
+      (github.event_name == 'pull_request' && github.event.pull_request.draft == false) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request)
     steps:
       - uses: https://git.pixbit.se/pixbit/groundhog@main
         with:
