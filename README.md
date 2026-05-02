@@ -63,6 +63,33 @@ Groundhog responds to slash commands in PR comments:
 - `/improve`: Run a focused review for code quality and refactoring suggestions.
 - `/ask <question>`: Ask the AI a specific question about the PR changes.
 
+### Configuration File (`.groundhog.yaml`)
+
+You can customize Groundhog's behavior by adding a `.groundhog.yaml` file to the root of your repository:
+
+```yaml
+# Override the LLM model
+model: "gpt-4o"
+
+# Adjust the diff size limit
+max_diff_bytes: 80000
+
+# Specify default reviews to run
+reviews: ["code", "security"]
+
+# Append instructions to all review prompts
+extra_instructions: |
+  - Ensure all new functions have docstrings.
+  - Follow the Google Python Style Guide.
+
+# Define custom review angles or override defaults
+custom_reviews:
+  performance:
+    label: "Performance Review"
+    emoji: "⚡"
+    system_prompt: "You are a performance engineer..."
+```
+
 ### Inputs
 
 | Input | Default | Description |

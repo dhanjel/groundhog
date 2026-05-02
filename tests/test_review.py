@@ -399,6 +399,94 @@ class TestPostPrReview(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# load_project_config
+# ---------------------------------------------------------------------------
+
+class TestLoadProjectConfig(unittest.TestCase):
+
+    def setUp(self):
+        # Save original values to restore after each test
+        self.orig_model = review.MODEL
+        self.orig_reviews = list(review.REVIEWS)
+        self.orig_max_diff = review.MAX_DIFF_BYTES
+        self.orig_configs = {k: v.copy() for k, v in review.REVIEW_CONFIGS.items()}
+
+    def tearDown(self):
+        review.MODEL = self.orig_model
+        review.REVIEWS = self.orig_reviews
+        review.MAX_DIFF_BYTES = self.orig_max_diff
+        review.REVIEW_CONFIGS = self.orig_configs
+
+    @patch("os.path.exists")
+    @patch("builtins.open", new_callable=unittest.mock.mock_open, read_data="model: 'gpt-4'\nmax_diff_bytes: 123")
+    def test_overrides_basic_settings(self, mock_open, mock_exists):
+        mock_exists.return_value = True
+        review.load_project_config()
+        self.assertEqual(review.MODEL, "gpt-4")
+        self.assertEqual(review.MAX_DIFF_BYTES, 123)
+
+    @patch("os.path.exists")
+    @patch("builtins.open", new_callable=unittest.mock.mock_open, read_data="extra_instructions: 'Be nice'")
+    def test_applies_extra_instructions(self, mock_open, mock_exists):
+        mock_exists.return_value = True
+        # Ensure 'code' config exists
+        review.REVIEW_CONFIGS["code"] = {"system_prompt": "Prompt"}
+        review.load_project_config()
+        self.assertIn("Be nice", review.REVIEW_CONFIGS["code"]["system_prompt"])
+
+    @patch("os.path.exists")
+    @patch("builtins.open", new_callable=unittest.mock.mock_open, read_data="custom_reviews:\n  new:\n    label: 'L'\n    emoji: 'E'\n    system_prompt: 'P'")
+    def test_adds_custom_reviews(self, mock_open, mock_exists):
+        mock_exists.return_value = True
+        review.load_project_config()
+        self.assertIn("new", review.REVIEW_CONFIGS)
+        self.assertEqual(review.REVIEW_CONFIGS["new"]["label"], "L")
+
+
+# ---------------------------------------------------------------------------
+# run_describe
+# ---------------------------------------------------------------------------
+
+class TestRunDescribe(unittest.TestCase):
+
+    @patch("review.get_pr_info")
+    @patch("review.call_llm")
+    @patch("review.forgejo_request")
+    def test_overwrites_if_marker_present(self, mock_req, mock_llm, mock_get_info):
+        mock_get_info.return_value = {"body": "<!-- groundhog:description -->\nold"}
+        mock_llm.return_value = "new description"
+        review.run_describe("diff")
+        self.assertTrue(mock_llm.called)
+        self.assertEqual(mock_req.call_args[0][0], "PATCH")
+
+    @patch("review.get_pr_info")
+    @patch("review.call_llm")
+    @patch("review.forgejo_request")
+    def test_skips_if_manual_description_exists(self, mock_req, mock_llm, mock_get_info):
+        mock_get_info.return_value = {"body": "Manual description"}
+        review.run_describe("diff")
+        self.assertFalse(mock_llm.called)
+
+    @patch("review.get_pr_info")
+    @patch("review.call_llm")
+    @patch("review.forgejo_request")
+    def test_overwrites_if_empty(self, mock_req, mock_llm, mock_get_info):
+        mock_get_info.return_value = {"body": ""}
+        mock_llm.return_value = "new description"
+        review.run_describe("diff")
+        self.assertTrue(mock_llm.called)
+
+    @patch("review.get_pr_info")
+    @patch("review.call_llm")
+    @patch("review.forgejo_request")
+    def test_forces_overwrite(self, mock_req, mock_llm, mock_get_info):
+        mock_get_info.return_value = {"body": "Manual description"}
+        mock_llm.return_value = "new"
+        review.run_describe("diff", force=True)
+        self.assertTrue(mock_llm.called)
+
+
+# ---------------------------------------------------------------------------
 # upsert_pr_comment (mocked list_pr_comments + forgejo_request)
 # ---------------------------------------------------------------------------
 
