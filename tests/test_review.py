@@ -18,7 +18,7 @@ _STUBS = {
     "SERVER_URL": "https://git.stub",
 }
 for k, v in _STUBS.items():
-    os.environ.setdefault(k, v)
+    os.environ[k] = v
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import review  # noqa: E402  (import after env setup is intentional)
