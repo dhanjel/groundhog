@@ -145,6 +145,16 @@ def parse_diff(diff_text: str) -> dict[str, set[int]]:
 
     return files
 
+def get_file_content(path: str) -> str | None:
+    """Read the full content of a file from the current workspace."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except Exception as exc:
+        print(f"  Failed to read {path}: {exc}", file=sys.stderr)
+        return None
+
+
 # ---------------------------------------------------------------------------
 # LLM calls
 # ---------------------------------------------------------------------------
@@ -348,7 +358,21 @@ def main() -> None:
         diff = diff.encode()[:MAX_DIFF_BYTES].decode(errors="replace")
         print(f"Diff truncated to {MAX_DIFF_BYTES} bytes for LLM")
 
-    user_message = f"Review this PR diff:\n\n```diff\n{diff}\n```"
+    # Gather full file contents for context (Issue #1)
+    context_blocks = []
+    for path in changed_files:
+        content = get_file_content(path)
+        if content:
+            # Simple heuristic: only include if the file isn't massive
+            if len(content.encode()) < MAX_DIFF_BYTES:
+                context_blocks.append(f"File: {path}\n---\n{content}\n---")
+    
+    context_str = "\n\n".join(context_blocks)
+    user_message = f"Review this PR diff. I have also provided the full content of the modified files for context.\n\n"
+    if context_str:
+        user_message += f"FULL FILE CONTEXT:\n\n{context_str}\n\n"
+    
+    user_message += f"PR DIFF:\n\n```diff\n{diff}\n```"
 
     for review_type in REVIEWS:
         if review_type not in REVIEW_CONFIGS:

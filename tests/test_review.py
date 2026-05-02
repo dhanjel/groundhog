@@ -231,6 +231,61 @@ class TestFormatOverviewComment(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# get_file_content
+# ---------------------------------------------------------------------------
+
+class TestGetFileContent(unittest.TestCase):
+
+    def test_reads_existing_file(self):
+        with open("test_file.txt", "w") as f:
+            f.write("hello world")
+        try:
+            content = review.get_file_content("test_file.txt")
+            self.assertEqual(content, "hello world")
+        finally:
+            import os
+            if os.path.exists("test_file.txt"):
+                os.remove("test_file.txt")
+
+    def test_returns_none_on_missing_file(self):
+        self.assertIsNone(review.get_file_content("non_existent_file.txt"))
+
+
+# ---------------------------------------------------------------------------
+# main (Integration-ish test for context awareness)
+# ---------------------------------------------------------------------------
+
+class TestMainContextAwareness(unittest.TestCase):
+
+    @patch("review.get_diff")
+    @patch("review.call_llm")
+    @patch("review.post_pr_review")
+    @patch("review.upsert_pr_comment")
+    @patch("review.get_file_content")
+    def test_main_includes_context_in_llm_call(self, mock_get_content, mock_upsert, mock_post, mock_llm, mock_get_diff):
+        mock_get_diff.return_value = (
+            "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,1 +1,1 @@\n+print('hi')\n"
+        )
+        mock_get_content.return_value = "print('original')"
+        mock_llm.return_value = '{"summary": "ok", "comments": []}'
+        mock_post.return_value = []
+        
+        # We need to mock REVIEWS to avoid multiple calls if default is set
+        with patch.dict(os.environ, {"REVIEWS": "code"}):
+            # Re-initialize REVIEWS since it's a module level constant
+            with patch("review.REVIEWS", ["code"]):
+                review.main()
+        
+        # Check if call_llm was called with user_message containing the context
+        args, _ = mock_llm.call_args
+        user_message = args[1]
+        self.assertIn("FULL FILE CONTEXT:", user_message)
+        self.assertIn("File: a.py", user_message)
+        self.assertIn("print('original')", user_message)
+        self.assertIn("PR DIFF:", user_message)
+
+
+# ---------------------------------------------------------------------------
 # post_pr_review (mocked forgejo_request)
 # ---------------------------------------------------------------------------
 
