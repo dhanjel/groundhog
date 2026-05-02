@@ -279,6 +279,58 @@ class TestFormatOverviewComment(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# format_overview_comment — severity stats (Issue #26)
+# ---------------------------------------------------------------------------
+
+class TestFormatOverviewCommentSeverity(unittest.TestCase):
+
+    def test_no_severity_counts_shows_no_table(self):
+        out = review.format_overview_comment("code", "summary", [])
+        self.assertNotIn("| Severity |", out)
+
+    def test_all_zero_severity_counts_shows_no_table(self):
+        counts = {"critical": 0, "important": 0, "minor": 0, "nitpick": 0}
+        out = review.format_overview_comment("code", "summary", [], severity_counts=counts)
+        self.assertNotIn("| Severity |", out)
+
+    def test_severity_table_shown_when_counts_nonzero(self):
+        counts = {"critical": 1, "important": 0, "minor": 2, "nitpick": 0}
+        out = review.format_overview_comment("code", "summary", [], severity_counts=counts)
+        self.assertIn("| Severity |", out)
+        self.assertIn("| 🚨 Critical |", out)
+        self.assertIn("| 💡 Minor |", out)
+
+    def test_zero_count_rows_omitted(self):
+        counts = {"critical": 0, "important": 3, "minor": 0, "nitpick": 0}
+        out = review.format_overview_comment("code", "summary", [], severity_counts=counts)
+        self.assertNotIn("🚨 Critical", out)
+        self.assertNotIn("💡 Minor", out)
+        self.assertIn("⚠️ Important", out)
+
+    def test_verdict_critical(self):
+        counts = {"critical": 2, "important": 1, "minor": 0, "nitpick": 0}
+        out = review.format_overview_comment("code", "summary", [], severity_counts=counts)
+        self.assertIn("2 critical issue(s) require attention before merging", out)
+
+    def test_verdict_important(self):
+        counts = {"critical": 0, "important": 3, "minor": 1, "nitpick": 0}
+        out = review.format_overview_comment("code", "summary", [], severity_counts=counts)
+        self.assertIn("3 important issue(s) found", out)
+
+    def test_verdict_no_blocking(self):
+        counts = {"critical": 0, "important": 0, "minor": 2, "nitpick": 1}
+        out = review.format_overview_comment("code", "summary", [], severity_counts=counts)
+        self.assertIn("No blocking issues found", out)
+
+    def test_severity_table_appears_before_summary(self):
+        counts = {"critical": 1, "important": 0, "minor": 0, "nitpick": 0}
+        out = review.format_overview_comment("code", "My summary.", [], severity_counts=counts)
+        table_pos = out.index("| Severity |")
+        summary_pos = out.index("My summary.")
+        self.assertLess(table_pos, summary_pos)
+
+
+# ---------------------------------------------------------------------------
 # Command parsing
 # ---------------------------------------------------------------------------
 
@@ -413,7 +465,7 @@ class TestMainContextAwareness(unittest.TestCase):
         )
         mock_get_content.return_value = "print('original')"
         mock_llm.return_value = '{"summary": "ok", "comments": []}'
-        mock_post.return_value = []
+        mock_post.return_value = ([], {"critical": 0, "important": 0, "minor": 0, "nitpick": 0})
         
         # We need to mock REVIEWS to avoid multiple calls if default is set
         with patch.dict(os.environ, {"REVIEWS": "code"}):
@@ -447,8 +499,9 @@ class TestPostPrReview(unittest.TestCase):
         ]
         result = review.post_pr_review("code", "summary", raw, valid)
         self.assertIsNotNone(result)
-        self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]["new_position"], 10)
+        inline, severity_counts = result
+        self.assertEqual(len(inline), 1)
+        self.assertEqual(inline[0]["new_position"], 10)
 
     @patch("review.forgejo_request")
     def test_returns_none_on_api_failure(self, mock_req):
@@ -465,8 +518,9 @@ class TestPostPrReview(unittest.TestCase):
             {"path": "a.go", "line": 5, "body": "real comment"},
         ]
         result = review.post_pr_review("code", "summary", raw, valid)
-        self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]["body"], "real comment")
+        inline, _ = result
+        self.assertEqual(len(inline), 1)
+        self.assertIn("real comment", inline[0]["body"])
 
     @patch("review.forgejo_request")
     def test_passes_head_sha_as_commit_id(self, mock_req):
@@ -480,7 +534,8 @@ class TestPostPrReview(unittest.TestCase):
     def test_empty_raw_comments_posts_zero_inline(self, mock_req):
         mock_req.return_value = {"id": 1}
         result = review.post_pr_review("code", "summary", [], {"a.go": {1}})
-        self.assertEqual(result, [])
+        inline, severity_counts = result
+        self.assertEqual(inline, [])
 
     @patch("review.forgejo_request")
     def test_supports_multi_line_range(self, mock_req):
@@ -490,13 +545,75 @@ class TestPostPrReview(unittest.TestCase):
             {"path": "main.go", "line": 12, "start_line": 10, "body": "range comment"},
         ]
         result = review.post_pr_review("code", "summary", raw, valid)
-        self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]["start_line"], 10)
-        self.assertEqual(result[0]["start_side"], "new")
-        
+        inline, _ = result
+        self.assertEqual(len(inline), 1)
+        self.assertEqual(inline[0]["start_line"], 10)
+        self.assertEqual(inline[0]["start_side"], "new")
+
         # Verify the payload sent to forgejo_request
         posted_body = mock_req.call_args[0][2]
         self.assertEqual(posted_body["comments"][0]["start_line"], 10)
+
+    @patch("review.forgejo_request")
+    def test_severity_badge_prefixed_to_body(self, mock_req):
+        mock_req.return_value = {"id": 1}
+        valid = {"a.go": {5}}
+        raw = [
+            {"path": "a.go", "line": 5, "severity": "critical", "body": "Null pointer risk"},
+        ]
+        result = review.post_pr_review("code", "summary", raw, valid)
+        inline, severity_counts = result
+        self.assertEqual(len(inline), 1)
+        self.assertIn("🚨 **Critical**", inline[0]["body"])
+        self.assertIn("Null pointer risk", inline[0]["body"])
+        self.assertEqual(severity_counts["critical"], 1)
+
+    @patch("review.forgejo_request")
+    def test_severity_counts_all_levels(self, mock_req):
+        mock_req.return_value = {"id": 1}
+        valid = {"a.go": {1, 2, 3, 4}}
+        raw = [
+            {"path": "a.go", "line": 1, "severity": "critical",  "body": "c"},
+            {"path": "a.go", "line": 2, "severity": "important", "body": "i"},
+            {"path": "a.go", "line": 3, "severity": "minor",     "body": "m"},
+            {"path": "a.go", "line": 4, "severity": "nitpick",   "body": "n"},
+        ]
+        result = review.post_pr_review("code", "summary", raw, valid)
+        _, severity_counts = result
+        self.assertEqual(severity_counts["critical"],  1)
+        self.assertEqual(severity_counts["important"], 1)
+        self.assertEqual(severity_counts["minor"],     1)
+        self.assertEqual(severity_counts["nitpick"],   1)
+
+    @patch("review.forgejo_request")
+    def test_no_severity_field_is_backward_compatible(self, mock_req):
+        mock_req.return_value = {"id": 1}
+        valid = {"a.go": {5}}
+        raw = [
+            {"path": "a.go", "line": 5, "body": "old-style comment without severity"},
+        ]
+        result = review.post_pr_review("code", "summary", raw, valid)
+        inline, severity_counts = result
+        self.assertEqual(len(inline), 1)
+        # Body should not be prefixed with any badge
+        self.assertEqual(inline[0]["body"], "old-style comment without severity")
+        # All counts remain zero
+        self.assertEqual(sum(severity_counts.values()), 0)
+
+    @patch("review.forgejo_request")
+    def test_severity_badges_for_all_levels(self, mock_req):
+        mock_req.return_value = {"id": 1}
+        valid = {"a.go": {1, 2, 3, 4}}
+        cases = [
+            (1, "important", "⚠️ **Important**"),
+            (2, "minor",     "💡 **Minor**"),
+            (3, "nitpick",   "🔧 **Nitpick**"),
+        ]
+        for line, severity, badge in cases:
+            raw = [{"path": "a.go", "line": line, "severity": severity, "body": "msg"}]
+            result = review.post_pr_review("code", "summary", raw, valid)
+            inline, _ = result
+            self.assertIn(badge, inline[0]["body"], f"Expected badge for severity={severity}")
 
 
 # ---------------------------------------------------------------------------
