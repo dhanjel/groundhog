@@ -399,6 +399,49 @@ class TestPostPrReview(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# run_describe
+# ---------------------------------------------------------------------------
+
+class TestRunDescribe(unittest.TestCase):
+
+    @patch("review.get_pr_info")
+    @patch("review.call_llm")
+    @patch("review.forgejo_request")
+    def test_overwrites_if_marker_present(self, mock_req, mock_llm, mock_get_info):
+        mock_get_info.return_value = {"body": "<!-- groundhog:description -->\nold"}
+        mock_llm.return_value = "new description"
+        review.run_describe("diff")
+        self.assertTrue(mock_llm.called)
+        self.assertEqual(mock_req.call_args[0][0], "PATCH")
+
+    @patch("review.get_pr_info")
+    @patch("review.call_llm")
+    @patch("review.forgejo_request")
+    def test_skips_if_manual_description_exists(self, mock_req, mock_llm, mock_get_info):
+        mock_get_info.return_value = {"body": "Manual description"}
+        review.run_describe("diff")
+        self.assertFalse(mock_llm.called)
+
+    @patch("review.get_pr_info")
+    @patch("review.call_llm")
+    @patch("review.forgejo_request")
+    def test_overwrites_if_empty(self, mock_req, mock_llm, mock_get_info):
+        mock_get_info.return_value = {"body": ""}
+        mock_llm.return_value = "new description"
+        review.run_describe("diff")
+        self.assertTrue(mock_llm.called)
+
+    @patch("review.get_pr_info")
+    @patch("review.call_llm")
+    @patch("review.forgejo_request")
+    def test_forces_overwrite(self, mock_req, mock_llm, mock_get_info):
+        mock_get_info.return_value = {"body": "Manual description"}
+        mock_llm.return_value = "new"
+        review.run_describe("diff", force=True)
+        self.assertTrue(mock_llm.called)
+
+
+# ---------------------------------------------------------------------------
 # upsert_pr_comment (mocked list_pr_comments + forgejo_request)
 # ---------------------------------------------------------------------------
 
