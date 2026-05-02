@@ -785,5 +785,169 @@ class TestUpsertPrComment(unittest.TestCase):
         self.assertFalse(result)
 
 
+# ---------------------------------------------------------------------------
+# post_commit_status
+# ---------------------------------------------------------------------------
+
+class TestPostCommitStatus(unittest.TestCase):
+
+    @patch("review.forgejo_request")
+    def test_posts_to_correct_endpoint(self, mock_req):
+        mock_req.return_value = {"id": 1}
+        review.post_commit_status("pending", "Review in progress")
+        mock_req.assert_called_once()
+        args = mock_req.call_args[0]
+        self.assertEqual(args[0], "POST")
+        self.assertEqual(args[1], f"repos/{review.REPO}/statuses/{review.HEAD_SHA}")
+
+    @patch("review.forgejo_request")
+    def test_correct_fields_in_payload(self, mock_req):
+        mock_req.return_value = {"id": 1}
+        review.post_commit_status("success", "Review complete")
+        data = mock_req.call_args[0][2]
+        self.assertEqual(data["state"], "success")
+        self.assertEqual(data["context"], "groundhog/review")
+        self.assertEqual(data["description"], "Review complete")
+        self.assertIn(review.PR_NUMBER, data["target_url"])
+
+    @patch("review.forgejo_request")
+    def test_truncates_description_to_140(self, mock_req):
+        mock_req.return_value = {"id": 1}
+        long_desc = "x" * 200
+        review.post_commit_status("failure", long_desc)
+        data = mock_req.call_args[0][2]
+        self.assertEqual(len(data["description"]), 140)
+
+    @patch("review.forgejo_request")
+    def test_no_op_when_head_sha_missing(self, mock_req):
+        original_sha = review.HEAD_SHA
+        try:
+            review.HEAD_SHA = None
+            review.post_commit_status("pending", "desc")
+            mock_req.assert_not_called()
+        finally:
+            review.HEAD_SHA = original_sha
+
+
+# ---------------------------------------------------------------------------
+# apply_pr_labels
+# ---------------------------------------------------------------------------
+
+class TestApplyPrLabels(unittest.TestCase):
+
+    def _make_diff(self, added_lines: int) -> str:
+        """Build a minimal diff with the given number of added lines."""
+        lines = ["+added line\n"] * added_lines
+        return "".join(lines)
+
+    @patch("review.forgejo_request")
+    def test_size_xs_below_10(self, mock_req):
+        mock_req.side_effect = self._mock_forgejo_side_effect
+        diff = self._make_diff(5)
+        review.apply_pr_labels(diff, ["main.py"])
+        self._assert_label_applied(mock_req, "size/XS")
+
+    @patch("review.forgejo_request")
+    def test_size_s_below_50(self, mock_req):
+        mock_req.side_effect = self._mock_forgejo_side_effect
+        diff = self._make_diff(25)
+        review.apply_pr_labels(diff, ["main.py"])
+        self._assert_label_applied(mock_req, "size/S")
+
+    @patch("review.forgejo_request")
+    def test_size_m_below_200(self, mock_req):
+        mock_req.side_effect = self._mock_forgejo_side_effect
+        diff = self._make_diff(100)
+        review.apply_pr_labels(diff, ["main.py"])
+        self._assert_label_applied(mock_req, "size/M")
+
+    @patch("review.forgejo_request")
+    def test_size_l_below_500(self, mock_req):
+        mock_req.side_effect = self._mock_forgejo_side_effect
+        diff = self._make_diff(300)
+        review.apply_pr_labels(diff, ["main.py"])
+        self._assert_label_applied(mock_req, "size/L")
+
+    @patch("review.forgejo_request")
+    def test_size_xl_at_500_or_above(self, mock_req):
+        mock_req.side_effect = self._mock_forgejo_side_effect
+        diff = self._make_diff(600)
+        review.apply_pr_labels(diff, ["main.py"])
+        self._assert_label_applied(mock_req, "size/XL")
+
+    @patch("review.forgejo_request")
+    def test_dep_files_trigger_dependencies_label(self, mock_req):
+        mock_req.side_effect = self._mock_forgejo_side_effect
+        diff = self._make_diff(5)
+        review.apply_pr_labels(diff, ["go.mod"])
+        self._assert_label_applied(mock_req, "dependencies")
+
+    @patch("review.forgejo_request")
+    def test_package_json_triggers_dependencies_label(self, mock_req):
+        mock_req.side_effect = self._mock_forgejo_side_effect
+        diff = self._make_diff(5)
+        review.apply_pr_labels(diff, ["package.json"])
+        self._assert_label_applied(mock_req, "dependencies")
+
+    @patch("review.forgejo_request")
+    def test_doc_majority_triggers_documentation_label(self, mock_req):
+        mock_req.side_effect = self._mock_forgejo_side_effect
+        diff = self._make_diff(5)
+        # 3 doc files out of 4 = 75% > 50%
+        review.apply_pr_labels(diff, ["README.md", "guide.rst", "notes.txt", "main.py"])
+        self._assert_label_applied(mock_req, "documentation")
+
+    @patch("review.forgejo_request")
+    def test_test_majority_triggers_tests_label(self, mock_req):
+        mock_req.side_effect = self._mock_forgejo_side_effect
+        diff = self._make_diff(5)
+        # 3 test files out of 4 = 75% > 50%
+        review.apply_pr_labels(diff, ["test_a.py", "test_b.py", "test_c.py", "main.py"])
+        self._assert_label_applied(mock_req, "tests")
+
+    @patch("review.forgejo_request")
+    def test_stale_size_labels_removed(self, mock_req):
+        """Existing size/* labels on the PR should be deleted before new ones are applied."""
+        def side_effect(method, path, data=None):
+            if method == "GET" and "issues" in path and "labels" in path:
+                return [{"id": 99, "name": "size/L"}]
+            return self._mock_forgejo_side_effect(method, path, data)
+
+        mock_req.side_effect = side_effect
+        diff = self._make_diff(5)
+        review.apply_pr_labels(diff, ["main.py"])
+        delete_calls = [c for c in mock_req.call_args_list if c[0][0] == "DELETE"]
+        self.assertTrue(any("99" in c[0][1] for c in delete_calls))
+
+    # Helpers
+
+    def _mock_forgejo_side_effect(self, method, path, data=None):
+        """Return sensible defaults for forgejo_request calls in label tests."""
+        if method == "GET" and path.endswith("/labels") and "issues" not in path:
+            return []  # no existing repo labels
+        if method == "GET" and "issues" in path and "labels" in path:
+            return []  # no existing PR labels
+        if method == "POST" and path.endswith("/labels") and "issues" not in path:
+            # repo label creation — return a fake label with id
+            name = (data or {}).get("name", "unknown")
+            return {"id": abs(hash(name)) % 10000, "name": name}
+        if method == "POST" and "issues" in path and "labels" in path:
+            return {"id": 1}
+        if method == "DELETE":
+            return None
+        return None
+
+    def _assert_label_applied(self, mock_req, label_name: str):
+        """Check that ensure_label was called for label_name (POST to /labels)."""
+        label_create_calls = [
+            c for c in mock_req.call_args_list
+            if c[0][0] == "POST"
+            and c[0][1] == f"repos/{review.REPO}/labels"
+        ]
+        applied_names = [c[0][2].get("name") for c in label_create_calls]
+        self.assertIn(label_name, applied_names,
+                      f"Expected label '{label_name}' to be created. Got: {applied_names}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

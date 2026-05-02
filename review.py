@@ -510,6 +510,80 @@ def upsert_pr_comment(marker: str, body: str) -> bool:
     return False
 
 
+def post_commit_status(state: str, description: str) -> None:
+    """Post a commit status to Forgejo (shows in PR checks panel)."""
+    if not HEAD_SHA:
+        return
+    forgejo_request(
+        "POST",
+        f"repos/{REPO}/statuses/{HEAD_SHA}",
+        {
+            "state": state,
+            "context": "groundhog/review",
+            "description": description[:140],  # Forgejo limit
+            "target_url": f"{SERVER_URL}/{REPO}/pulls/{PR_NUMBER}",
+        },
+    )
+
+
+def ensure_label(name: str, color: str) -> Optional[int]:
+    """Get or create a label, returning its ID."""
+    labels = forgejo_request("GET", f"repos/{REPO}/labels") or []
+    for lbl in labels:
+        if lbl.get("name") == name:
+            return lbl["id"]
+    result = forgejo_request("POST", f"repos/{REPO}/labels", {"name": name, "color": color})
+    return result["id"] if result else None
+
+
+def apply_pr_labels(diff_text: str, changed_files: List[str]) -> None:
+    """Auto-label the PR based on diff content and file types."""
+    label_ids = []
+
+    # --- Size label ---
+    added_lines = sum(1 for line in diff_text.splitlines() if line.startswith("+") and not line.startswith("+++"))
+    size_thresholds = [("size/XS", "#ededed", 10), ("size/S", "#d4e8fb", 50),
+                       ("size/M", "#fef2c0", 200), ("size/L", "#fbd89d", 500), ("size/XL", "#f9a57e", None)]
+    size_name = "size/XL"
+    size_color = "#f9a57e"
+    for name, color, threshold in size_thresholds:
+        if threshold is None or added_lines < threshold:
+            size_name, size_color = name, color
+            break
+
+    # Remove stale size labels first
+    existing = forgejo_request("GET", f"repos/{REPO}/issues/{PR_NUMBER}/labels") or []
+    stale_ids = [lbl["id"] for lbl in existing if lbl.get("name", "").startswith("size/")]
+    for lid in stale_ids:
+        forgejo_request("DELETE", f"repos/{REPO}/issues/{PR_NUMBER}/labels/{lid}")
+
+    size_id = ensure_label(size_name, size_color)
+    if size_id:
+        label_ids.append(size_id)
+
+    # --- Content labels ---
+    total = len(changed_files) or 1
+    doc_files = [f for f in changed_files if f.endswith((".md", ".rst", ".txt")) or "/docs/" in f]
+    test_files = [f for f in changed_files if "test" in os.path.basename(f).lower()]
+    dep_files = [f for f in changed_files if os.path.basename(f) in
+                 ("go.mod", "package.json", "requirements.txt", "Cargo.toml",
+                  "pyproject.toml", "Gemfile", "composer.json")]
+
+    if dep_files:
+        lid = ensure_label("dependencies", "#e4e669")
+        if lid: label_ids.append(lid)
+    if len(doc_files) / total > 0.5:
+        lid = ensure_label("documentation", "#0075ca")
+        if lid: label_ids.append(lid)
+    if len(test_files) / total > 0.5:
+        lid = ensure_label("tests", "#bfd4f2")
+        if lid: label_ids.append(lid)
+
+    if label_ids:
+        forgejo_request("POST", f"repos/{REPO}/issues/{PR_NUMBER}/labels", {"labels": label_ids})
+        print(f"  Applied labels: {size_name}" + (" + content labels" if len(label_ids) > 1 else ""))
+
+
 def format_overview_comment(review_type: str, summary: str, inline: list, severity_counts: Optional[Dict[str, int]] = None) -> str:
     config = REVIEW_CONFIGS[review_type]
     marker = f"<!-- groundhog:review:{review_type} -->"
@@ -773,8 +847,16 @@ def main() -> None:
             print(f"Unknown command: /{cmd}")
     else:
         # Standard PR event trigger
-        run_describe(diff)
-        run_reviews(REVIEWS, diff, valid_lines)
+        post_commit_status("pending", "Review in progress…")
+        apply_pr_labels(diff, changed_files)
+        try:
+            run_describe(diff)
+            run_reviews(REVIEWS, diff, valid_lines)
+            post_commit_status("success", "Review complete")
+        except Exception as exc:
+            print(f"Review failed: {exc}", file=sys.stderr)
+            post_commit_status("failure", f"Review error: {str(exc)[:100]}")
+            raise
 
 
 if __name__ == "__main__":
