@@ -63,9 +63,9 @@ Groundhog responds to slash commands in PR comments:
 - `/improve`: Run a focused review for code quality and refactoring suggestions.
 - `/ask <question>`: Ask the AI a specific question about the PR changes.
 
-### Configuration File (`.groundhog.yaml`)
+### Configuration File (`.groundhog.yaml` / `.groundhog.json`)
 
-You can customize Groundhog's behavior by adding a `.groundhog.yaml` file to the root of your repository:
+You can customize Groundhog's behavior by adding a `.groundhog.yaml` or `.groundhog.json` file to the root of your repository:
 
 ```yaml
 # Override the LLM model
@@ -81,6 +81,11 @@ reviews: ["code", "security"]
 extra_instructions: |
   - Ensure all new functions have docstrings.
   - Follow the Google Python Style Guide.
+
+# Skip files matching these glob patterns (extends the built-in defaults)
+ignore_patterns:
+  - "*.proto"
+  - "docs/**"
 
 # Define custom review angles or override defaults
 custom_reviews:
@@ -107,6 +112,41 @@ Groundhog is designed to work perfectly with locally hosted models via [LiteLLM]
    - `LITELLM_URL`: Your LiteLLM proxy URL (e.g., `http://localhost:4000`).
    - `LITE_MODE`: Set to `true` in your `.groundhog.yaml` or environment to use optimized, shorter prompts for smaller models.
    - Groundhog includes built-in **retry logic** with backoff to handle local model wake-up delays.
+
+#### File exclusion (`ignore_patterns`)
+
+Groundhog automatically skips the following file types (built-in defaults):
+
+| Pattern | Reason |
+|---------|--------|
+| `*.pb.go`, `*.generated.go` | Generated Go files |
+| `vendor/**`, `**/vendor/**` | Vendored dependencies |
+| `*.min.js`, `*.min.css` | Minified assets |
+| `go.sum`, `package-lock.json`, `yarn.lock` | Dependency lock files |
+| `poetry.lock`, `Pipfile.lock`, `*.lock` | Other lock files |
+
+Use `ignore_patterns` in your config file to add project-specific exclusions.
+
+**Go project example** (`.groundhog.json`):
+```json
+{
+  "ignore_patterns": ["*.pb.go", "mock_*.go", "testdata/**"]
+}
+```
+
+**Python project example**:
+```json
+{
+  "ignore_patterns": ["migrations/**", "*.pyc", "htmlcov/**"]
+}
+```
+
+**JavaScript project example**:
+```json
+{
+  "ignore_patterns": ["dist/**", "build/**", "*.bundle.js"]
+}
+```
 
 ### Inputs
 
