@@ -15,7 +15,7 @@ jobs:
     # Only review PRs, not draft PRs
     if: github.event.pull_request.draft == false
     steps:
-      - uses: pixbit/groundhog@main
+      - uses: https://git.pixbit.se/pixbit/groundhog@main
         with:
           litellm-url: ${{ vars.LITELLM_URL }}
           litellm-token: ${{ secrets.LITELLM_TOKEN }}
