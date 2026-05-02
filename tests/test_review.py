@@ -296,6 +296,64 @@ class TestGetFileContent(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# gather_context
+# ---------------------------------------------------------------------------
+
+class TestGatherContext(unittest.TestCase):
+
+    @patch("review.get_file_content")
+    def test_gathers_multiple_files(self, mock_get):
+        mock_get.side_effect = lambda p: f"content of {p}"
+        res = review.gather_context(["a.py", "b.py"], 1000)
+        self.assertIn("File: a.py", res)
+        self.assertIn("content of a.py", res)
+        self.assertIn("File: b.py", res)
+
+    @patch("review.get_file_content")
+    def test_skips_massive_files(self, mock_get):
+        mock_get.return_value = "a" * 2000
+        res = review.gather_context(["big.py"], 1000)
+        self.assertEqual(res, "")
+
+
+# ---------------------------------------------------------------------------
+# chunk_diff
+# ---------------------------------------------------------------------------
+
+class TestChunkDiff(unittest.TestCase):
+
+    def test_splits_by_size(self):
+        diff = (
+            "diff --git a/a.py b/a.py\n+++ b/a.py\n@@ -1,1 +1,1 @@\n+a\n"
+            "diff --git b/b.py b/b.py\n+++ b/b.py\n@@ -1,1 +1,1 @@\n+b\n"
+        )
+        # Each file diff is ~50 bytes. If we set limit to 60, they should split.
+        chunks = review.chunk_diff(diff, 60)
+        self.assertEqual(len(chunks), 2)
+        self.assertIn("a.py", chunks[0])
+        self.assertIn("b.py", chunks[1])
+
+    def test_prioritizes_logic_files(self):
+        diff = (
+            "diff --git a/README.md b/README.md\n+++ b/README.md\n@@ -1,1 +1,1 @@\n+doc\n"
+            "diff --git a/main.py b/main.py\n+++ b/main.py\n@@ -1,1 +1,1 @@\n+code\n"
+        )
+        # Set limit high so they COULD fit together, but check sorting
+        # (chunk_diff sorts then groups)
+        chunks = review.chunk_diff(diff, 1000)
+        self.assertEqual(len(chunks), 1)
+        # main.py should come before README.md in the chunk
+        self.assertLess(chunks[0].index("main.py"), chunks[0].index("README.md"))
+
+    def test_truncates_single_massive_file(self):
+        diff = "diff --git a/big.py b/big.py\n+++ b/big.py\n" + ("+line\n" * 100)
+        limit = 100
+        chunks = review.chunk_diff(diff, limit)
+        self.assertEqual(len(chunks), 1)
+        self.assertLessEqual(len(chunks[0].encode()), limit)
+
+
+# ---------------------------------------------------------------------------
 # main (Integration-ish test for context awareness)
 # ---------------------------------------------------------------------------
 
@@ -326,7 +384,7 @@ class TestMainContextAwareness(unittest.TestCase):
         self.assertIn("FULL FILE CONTEXT:", user_message)
         self.assertIn("File: a.py", user_message)
         self.assertIn("print('original')", user_message)
-        self.assertIn("PR DIFF:", user_message)
+        self.assertIn("PR DIFF CHUNK:", user_message)
 
 
 # ---------------------------------------------------------------------------
