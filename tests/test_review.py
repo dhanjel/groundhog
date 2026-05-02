@@ -236,6 +236,45 @@ class TestFormatOverviewComment(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# Command parsing
+# ---------------------------------------------------------------------------
+
+class TestParseCommand(unittest.TestCase):
+
+    def test_simple_command(self):
+        self.assertEqual(review.parse_command("/review")["cmd"], "review")
+        self.assertEqual(review.parse_command("  /describe  ")["cmd"], "describe")
+
+    def test_command_with_args(self):
+        res = review.parse_command("/ask How does this work?")
+        self.assertEqual(res["cmd"], "ask")
+        self.assertEqual(res["args"], "How does this work?")
+
+    def test_multiline_command(self):
+        res = review.parse_command("Some chatter\n/review code\nMore chatter")
+        self.assertEqual(res["cmd"], "review")
+        self.assertEqual(res["args"], "code")
+
+    def test_no_command_returns_none(self):
+        self.assertIsNone(review.parse_command("Just a comment"))
+        self.assertIsNone(review.parse_command(""))
+
+
+# ---------------------------------------------------------------------------
+# get_pr_info
+# ---------------------------------------------------------------------------
+
+class TestGetPrInfo(unittest.TestCase):
+
+    @patch("review.forgejo_request")
+    def test_fetches_correct_endpoint(self, mock_req):
+        mock_req.return_value = {"number": 7}
+        res = review.get_pr_info("owner/repo", "7")
+        self.assertEqual(res["number"], 7)
+        mock_req.assert_called_once_with("GET", "repos/owner/repo/pulls/7")
+
+
+# ---------------------------------------------------------------------------
 # get_file_content
 # ---------------------------------------------------------------------------
 

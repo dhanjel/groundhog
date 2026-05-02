@@ -22,8 +22,9 @@ REVIEWS = [r.strip() for r in os.environ.get("REVIEWS", "code,security,usability
 MAX_DIFF_BYTES = int(os.environ.get("MAX_DIFF_BYTES", "60000"))
 REPO = os.environ["REPO"]
 PR_NUMBER = os.environ["PR_NUMBER"]
-BASE_REF = os.environ["BASE_REF"]
-HEAD_SHA = os.environ["HEAD_SHA"]
+BASE_REF = os.environ.get("BASE_REF")
+HEAD_SHA = os.environ.get("HEAD_SHA")
+COMMENT_BODY = os.environ.get("COMMENT_BODY")
 SERVER_URL = os.environ["SERVER_URL"].rstrip("/")
 
 API_BASE = f"{SERVER_URL}/api/v1"
@@ -110,15 +111,60 @@ REVIEW_CONFIGS = {
             "- If no usability concerns found, say so in the summary and set comments to an empty array."
         ),
     },
+    "improve": {
+        "label": "Improvement Review",
+        "emoji": "💡",
+        "system_prompt": (
+            "You are a senior software engineer focusing on code quality and refactoring. "
+            "Focus on: code readability, reducing complexity, DRY principle, "
+            "better variable naming, and modern language features.\n\n"
+            "You will receive a git diff. Return ONLY valid JSON — no markdown fences, no explanation outside the JSON. "
+            "Use this exact structure:\n"
+            '{"summary": "<overall improvement suggestions in markdown>", '
+            '"comments": [{"path": "<relative file path>", "line": <end line number>, "start_line": <optional start line number>, "body": "<markdown comment>"}]}\n\n'
+            "Rules:\n"
+            "- Only suggest clear improvements that don't change behavior.\n"
+            "- `line` must be the exact new-file line number shown in the diff hunk.\n"
+            "- **Actionable Fixes**: Use Forgejo's suggestion syntax for any refactoring suggestions.\n"
+            "- Maximum 15 inline comments total."
+        ),
+    },
 }
+
+# ---------------------------------------------------------------------------
+# Command parsing
+# ---------------------------------------------------------------------------
+
+def parse_command(body: str) -> Optional[Dict[str, str]]:
+    """Parse a slash command from a comment body. Returns {cmd, args} or None."""
+    if not body:
+        return None
+    
+    # Match /command at the start of a line
+    m = re.search(r"^\s*/(\w+)\s*(.*)", body, re.MULTILINE)
+    if not m:
+        return None
+    
+    cmd = m.group(1).lower()
+    args = m.group(2).strip()
+    return {"cmd": cmd, "args": args}
+
 
 # ---------------------------------------------------------------------------
 # Diff helpers
 # ---------------------------------------------------------------------------
 
-def get_diff() -> str:
+def get_pr_info(repo: str, pr_number: str) -> Optional[dict]:
+    """Fetch PR details from Forgejo API."""
+    return forgejo_request("GET", f"repos/{repo}/pulls/{pr_number}")
+
+
+def get_diff(base: str, head: str) -> str:
+    # Ensure we have the refs fetched
+    subprocess.run(["git", "fetch", "origin", base, head], capture_output=True)
+    
     result = subprocess.run(
-        ["git", "diff", f"origin/{BASE_REF}...HEAD"],
+        ["git", "diff", f"origin/{base}...{head}"],
         capture_output=True, text=True, check=True,
     )
     return result.stdout
@@ -364,41 +410,18 @@ def format_overview_comment(review_type: str, summary: str, inline: list) -> str
 # Entry point
 # ---------------------------------------------------------------------------
 
-def main() -> None:
-    print("Fetching PR diff...")
-    diff = get_diff()
-    diff_bytes = len(diff.encode())
-    print(f"Diff size: {diff_bytes} bytes")
+def run_reviews(review_types: List[str], diff: str, valid_lines: Dict[str, Set[int]], context_str: str) -> None:
+    diff_truncated = diff
+    if len(diff.encode()) > MAX_DIFF_BYTES:
+        diff_truncated = diff.encode()[:MAX_DIFF_BYTES].decode(errors="replace")
+        print(f"  Diff truncated to {MAX_DIFF_BYTES} bytes for LLM")
 
-    if diff_bytes == 0:
-        print("Empty diff — nothing to review.")
-        return
-
-    valid_lines = parse_diff(diff)
-    changed_files = list(valid_lines.keys())
-    print(f"Changed files ({len(changed_files)}): {', '.join(changed_files)}")
-
-    if diff_bytes > MAX_DIFF_BYTES:
-        diff = diff.encode()[:MAX_DIFF_BYTES].decode(errors="replace")
-        print(f"Diff truncated to {MAX_DIFF_BYTES} bytes for LLM")
-
-    # Gather full file contents for context (Issue #1)
-    context_blocks = []
-    for path in changed_files:
-        content = get_file_content(path)
-        if content:
-            # Simple heuristic: only include if the file isn't massive
-            if len(content.encode()) < MAX_DIFF_BYTES:
-                context_blocks.append(f"File: {path}\n---\n{content}\n---")
-    
-    context_str = "\n\n".join(context_blocks)
     user_message = f"Review this PR diff. I have also provided the full content of the modified files for context.\n\n"
     if context_str:
         user_message += f"FULL FILE CONTEXT:\n\n{context_str}\n\n"
-    
-    user_message += f"PR DIFF:\n\n```diff\n{diff}\n```"
+    user_message += f"PR DIFF:\n\n```diff\n{diff_truncated}\n```"
 
-    for review_type in REVIEWS:
+    for review_type in review_types:
         if review_type not in REVIEW_CONFIGS:
             print(f"\nUnknown review type '{review_type}' — skipping.")
             continue
@@ -426,6 +449,115 @@ def main() -> None:
         marker = f"<!-- groundhog:review:{review_type} -->"
         overview = format_overview_comment(review_type, summary, inline)
         upsert_pr_comment(marker, overview)
+
+
+def run_describe(diff: str) -> None:
+    prompt = (
+        "You are a technical writer. Summarize the changes in this PR diff. "
+        "Return a markdown PR description with: "
+        "1. **Summary**: High-level overview. "
+        "2. **Changes**: Bulleted list of key changes. "
+        "3. **Impact**: How this affects the project.\n\n"
+        "Keep it professional and concise. Return ONLY the markdown description."
+    )
+    user_message = f"PR DIFF:\n\n```diff\n{diff}\n```"
+    print("\nGenerating PR description...")
+    content = call_llm(prompt, user_message, max_tokens=1500)
+    if content:
+        marker = "<!-- groundhog:description -->"
+        body = f"{marker}\n\n{content.strip()}"
+        result = forgejo_request("PATCH", f"repos/{REPO}/pulls/{PR_NUMBER}", {"body": body})
+        if result:
+            print("  Successfully updated PR description.")
+
+
+def run_ask(question: str, diff: str, context: str) -> None:
+    if not question:
+        print("  No question provided for /ask")
+        return
+    prompt = "You are a senior developer answering a question about a pull request."
+    user_message = (
+        f"User question: {question}\n\n"
+        f"FULL FILE CONTEXT:\n\n{context}\n\n"
+        f"PR DIFF:\n\n```diff\n{diff}\n```"
+    )
+    print(f"\nAnswering question: {question}...")
+    answer = call_llm(prompt, user_message, max_tokens=1500)
+    if answer:
+        forgejo_request("POST", f"repos/{REPO}/issues/{PR_NUMBER}/comments", {"body": answer})
+        print("  Posted answer as a comment.")
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    # 1. Handle command if this is a comment trigger
+    cmd_info = None
+    if COMMENT_BODY:
+        cmd_info = parse_command(COMMENT_BODY)
+        if not cmd_info:
+            print("Comment trigger but no command found (ignoring).")
+            return
+        print(f"Executing command: /{cmd_info['cmd']}")
+
+    # 2. Ensure we have BASE_REF and HEAD_SHA
+    global BASE_REF, HEAD_SHA
+    if not BASE_REF or not HEAD_SHA:
+        print(f"Fetching PR #{PR_NUMBER} info from API...")
+        pr_info = get_pr_info(REPO, PR_NUMBER)
+        if not pr_info:
+            print("Failed to fetch PR info. Exiting.")
+            sys.exit(1)
+        BASE_REF = BASE_REF or pr_info["base"]["ref"]
+        HEAD_SHA = HEAD_SHA or pr_info["head"]["sha"]
+
+    # 3. Get diff
+    print(f"Fetching PR diff (origin/{BASE_REF}...{HEAD_SHA})...")
+    try:
+        diff = get_diff(BASE_REF, HEAD_SHA)
+    except Exception as exc:
+        print(f"Failed to get diff: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    diff_bytes = len(diff.encode())
+    if diff_bytes == 0:
+        print("Empty diff — nothing to do.")
+        return
+
+    valid_lines = parse_diff(diff)
+    changed_files = list(valid_lines.keys())
+    print(f"Changed files ({len(changed_files)}): {', '.join(changed_files)}")
+
+    # 4. Gather context
+    context_blocks = []
+    for path in changed_files:
+        content = get_file_content(path)
+        if content:
+            if len(content.encode()) < MAX_DIFF_BYTES:
+                context_blocks.append(f"File: {path}\n---\n{content}\n---")
+    context_str = "\n\n".join(context_blocks)
+
+    # 5. Execute command
+    if cmd_info:
+        cmd = cmd_info["cmd"]
+        if cmd == "review":
+            target_reviews = REVIEWS
+            if cmd_info["args"]:
+                target_reviews = [r.strip() for r in cmd_info["args"].split(",") if r.strip() in REVIEW_CONFIGS]
+            run_reviews(target_reviews, diff, valid_lines, context_str)
+        elif cmd == "describe":
+            run_describe(diff)
+        elif cmd == "ask":
+            run_ask(cmd_info["args"], diff, context_str)
+        elif cmd == "improve":
+            run_reviews(["improve"], diff, valid_lines, context_str)
+        else:
+            print(f"Unknown command: /{cmd}")
+    else:
+        # Standard PR event trigger
+        run_reviews(REVIEWS, diff, valid_lines, context_str)
 
 
 if __name__ == "__main__":

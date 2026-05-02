@@ -54,6 +54,15 @@ Set these at the organisation or repository level:
 
 `GITHUB_TOKEN` is provided automatically by Forgejo.
 
+### Commands
+
+Groundhog responds to slash commands in PR comments:
+
+- `/review [types]`: Re-run reviews. Optionally specify types (e.g., `/review code,security`).
+- `/describe`: Update the PR description with an AI-generated summary.
+- `/improve`: Run a focused review for code quality and refactoring suggestions.
+- `/ask <question>`: Ask the AI a specific question about the PR changes.
+
 ### Inputs
 
 | Input | Default | Description |

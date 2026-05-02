@@ -43,8 +43,9 @@ runs:
         REVIEWS: ${{ inputs.reviews }}
         MAX_DIFF_BYTES: ${{ inputs.max-diff-bytes }}
         REPO: ${{ github.repository }}
-        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
         BASE_REF: ${{ github.base_ref }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        COMMENT_BODY: ${{ github.event.comment.body }}
         SERVER_URL: ${{ github.server_url }}
       run: python3 ${{ github.action_path }}/review.py
