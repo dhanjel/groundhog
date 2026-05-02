@@ -43,10 +43,15 @@ REVIEW_CONFIGS = {
             "You will receive a git diff. Return ONLY valid JSON — no markdown fences, no explanation outside the JSON. "
             "Use this exact structure:\n"
             '{"summary": "<overall review in markdown>", '
-            '"comments": [{"path": "<relative file path>", "line": <new file line number>, "body": "<markdown comment>"}]}\n\n'
+            '"comments": [{"path": "<relative file path>", "line": <end line number>, "start_line": <optional start line number>, "body": "<markdown comment>"}]}\n\n'
             "Rules:\n"
             "- Only reference lines present in the diff (added or context lines, never deleted lines).\n"
-            "- `line` must be the exact new-file line number shown in the diff hunk (e.g. from `@@ -38,6 +42,8 @@`, line 42 is the first new-file line).\n"
+            "- `line` must be the exact new-file line number shown in the diff hunk.\n"
+            "- For multi-line suggestions, provide `start_line` (the first line of the range) and `line` (the last line of the range).\n"
+            "- **Actionable Fixes**: If you suggest a code change, use Forgejo's suggestion syntax in the `body` field:\n"
+            "  ```suggestion\n"
+            "  <new code>\n"
+            "  ```\n"
             "- Keep each comment concise and actionable — suggest a concrete fix where possible.\n"
             "- Omit files with no issues; omit nit-level style comments.\n"
             "- Maximum 15 inline comments total.\n"
@@ -65,11 +70,16 @@ REVIEW_CONFIGS = {
             "You will receive a git diff. Return ONLY valid JSON — no markdown fences, no explanation outside the JSON. "
             "Use this exact structure:\n"
             '{"summary": "<overall security assessment in markdown>", '
-            '"comments": [{"path": "<relative file path>", "line": <new file line number>, "body": "<markdown comment>"}]}\n\n'
+            '"comments": [{"path": "<relative file path>", "line": <end line number>, "start_line": <optional start line number>, "body": "<markdown comment>"}]}\n\n'
             "Rules:\n"
             "- Only flag genuine security concerns — avoid false positives and theoretical issues.\n"
             "- Only reference lines present in the diff (added or context lines, never deleted lines).\n"
             "- `line` must be the exact new-file line number shown in the diff hunk.\n"
+            "- For multi-line suggestions, provide `start_line` (the first line of the range) and `line` (the last line of the range).\n"
+            "- **Actionable Fixes**: If you suggest a code change, use Forgejo's suggestion syntax in the `body` field:\n"
+            "  ```suggestion\n"
+            "  <new code>\n"
+            "  ```\n"
             "- Assign a severity (Critical / High / Medium / Low) at the start of each comment body.\n"
             "- Maximum 15 inline comments total.\n"
             "- If no security issues found, state that clearly in the summary and set comments to an empty array."
@@ -86,10 +96,15 @@ REVIEW_CONFIGS = {
             "You will receive a git diff. Return ONLY valid JSON — no markdown fences, no explanation outside the JSON. "
             "Use this exact structure:\n"
             '{"summary": "<overall usability assessment in markdown>", '
-            '"comments": [{"path": "<relative file path>", "line": <new file line number>, "body": "<markdown comment>"}]}\n\n'
+            '"comments": [{"path": "<relative file path>", "line": <end line number>, "start_line": <optional start line number>, "body": "<markdown comment>"}]}\n\n'
             "Rules:\n"
             "- Only reference lines present in the diff (added or context lines, never deleted lines).\n"
             "- `line` must be the exact new-file line number shown in the diff hunk.\n"
+            "- For multi-line suggestions, provide `start_line` (the first line of the range) and `line` (the last line of the range).\n"
+            "- **Actionable Fixes**: If you suggest a code change, use Forgejo's suggestion syntax in the `body` field:\n"
+            "  ```suggestion\n"
+            "  <new code>\n"
+            "  ```\n"
             "- Keep comments constructive and specific.\n"
             "- Maximum 15 inline comments total.\n"
             "- If no usability concerns found, say so in the summary and set comments to an empty array."
@@ -241,11 +256,16 @@ def post_pr_review(review_type: str, summary: str, raw_comments: list, valid_lin
     for c in raw_comments:
         path = c.get("path", "")
         line = c.get("line")
+        start_line = c.get("start_line")
         body = c.get("body", "").strip()
         if not body:
             continue
         if path in valid_lines and isinstance(line, int) and line in valid_lines[path]:
-            inline.append({"path": path, "new_position": line, "body": body})
+            comment_payload = {"path": path, "new_position": line, "body": body}
+            if isinstance(start_line, int) and start_line > 0 and start_line < line:
+                comment_payload["start_line"] = start_line
+                comment_payload["start_side"] = "new"
+            inline.append(comment_payload)
         else:
             skipped += 1
             print(f"  Dropped comment: {path}:{line} not in diff")
@@ -323,10 +343,13 @@ def format_overview_comment(review_type: str, summary: str, inline: list) -> str
             "",
         ]
         for c in inline:
+            pos = c['new_position']
+            if 'start_line' in c:
+                pos = f"{c['start_line']}-{pos}"
             lines += [
                 "---",
                 "",
-                f"**`{c['path']}:{c['new_position']}`**",
+                f"**`{c['path']}:{pos}`**",
                 "",
                 c["body"],
                 "",

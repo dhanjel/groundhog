@@ -229,6 +229,11 @@ class TestFormatOverviewComment(unittest.TestCase):
             out = review.format_overview_comment(rtype, "s", [])
             self.assertIn(emoji, out)
 
+    def test_range_shown_if_present(self):
+        inline = [{"path": "a.go", "start_line": 10, "new_position": 15, "body": "fix"}]
+        out = review.format_overview_comment("code", "s", inline)
+        self.assertIn("a.go:10-15", out)
+
 
 # ---------------------------------------------------------------------------
 # get_file_content
@@ -336,6 +341,22 @@ class TestPostPrReview(unittest.TestCase):
         mock_req.return_value = {"id": 1}
         result = review.post_pr_review("code", "summary", [], {"a.go": {1}})
         self.assertEqual(result, [])
+
+    @patch("review.forgejo_request")
+    def test_supports_multi_line_range(self, mock_req):
+        mock_req.return_value = {"id": 1}
+        valid = {"main.go": {10, 11, 12}}
+        raw = [
+            {"path": "main.go", "line": 12, "start_line": 10, "body": "range comment"},
+        ]
+        result = review.post_pr_review("code", "summary", raw, valid)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["start_line"], 10)
+        self.assertEqual(result[0]["start_side"], "new")
+        
+        # Verify the payload sent to forgejo_request
+        posted_body = mock_req.call_args[0][2]
+        self.assertEqual(posted_body["comments"][0]["start_line"], 10)
 
 
 # ---------------------------------------------------------------------------
