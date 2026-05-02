@@ -1,8 +1,11 @@
 """Unit tests for review.py — pure functions and mocked API calls."""
 
+import json
 import os
 import sys
 import unittest
+import urllib.error
+import urllib.request
 from unittest.mock import patch, call
 
 # Stub required env vars before importing the module so the module-level
@@ -161,6 +164,46 @@ class TestParseLlmJson(unittest.TestCase):
         result = review.parse_llm_json(json.dumps(payload))
         self.assertEqual(len(result["comments"]), 1)
         self.assertEqual(result["comments"][0]["line"], 42)
+
+
+# ---------------------------------------------------------------------------
+# call_llm
+# ---------------------------------------------------------------------------
+
+class TestCallLlm(unittest.TestCase):
+
+    @patch("urllib.request.urlopen")
+    def test_retries_on_503(self, mock_urlopen):
+        # 1st call fails with 503, 2nd call succeeds
+        m2 = unittest.mock.MagicMock()
+        m2.read.return_value = b'{"choices": [{"message": {"content": "ok"}}]}'
+        m2.__enter__.return_value = m2
+        
+        mock_urlopen.side_effect = [urllib.error.HTTPError("url", 503, "msg", {}, None), m2]
+        
+        # Patch sleep to avoid waiting during tests
+        with patch("time.sleep"):
+            res = review.call_llm("sys", "user")
+        
+        self.assertEqual(res, "ok")
+        self.assertEqual(mock_urlopen.call_count, 2)
+
+    @patch("urllib.request.urlopen")
+    def test_adds_lite_instruction(self, mock_urlopen):
+        m = unittest.mock.MagicMock()
+        m.read.return_value = b'{"choices": [{"message": {"content": "ok"}}]}'
+        m.__enter__.return_value = m
+        mock_urlopen.return_value = m
+        
+        with patch("review.LITE_MODE", True):
+            review.call_llm("Original system prompt", "user content")
+        
+        # Check that the system prompt was extended
+        args, _ = mock_urlopen.call_args
+        payload = json.loads(args[0].data.decode())
+        sys_msg = payload["messages"][0]["content"]
+        self.assertIn("extremely brief", sys_msg.lower())
+        self.assertIn("critical bugs", sys_msg.lower())
 
 
 # ---------------------------------------------------------------------------

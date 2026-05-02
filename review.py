@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 try:
@@ -28,6 +29,7 @@ API_BASE = f"{SERVER_URL}/api/v1"
 
 # Mutable config defaults (can be overridden by .groundhog.yaml)
 MODEL = os.environ.get("MODEL", "primary")
+LITE_MODE = os.environ.get("LITE_MODE", "false").lower() == "true"
 REVIEWS = [r.strip() for r in os.environ.get("REVIEWS", "code,security,usability").split(",") if r.strip()]
 MAX_DIFF_BYTES = int(os.environ.get("MAX_DIFF_BYTES", "60000"))
 BASE_REF = os.environ.get("BASE_REF")
@@ -138,7 +140,7 @@ REVIEW_CONFIGS = {
 
 def load_project_config() -> None:
     """Load project-specific configuration from .groundhog.yaml or .groundhog.json."""
-    global MODEL, REVIEWS, MAX_DIFF_BYTES, REVIEW_CONFIGS
+    global MODEL, REVIEWS, MAX_DIFF_BYTES, REVIEW_CONFIGS, LITE_MODE
     
     cfg = None
     if os.path.exists(".groundhog.json"):
@@ -164,8 +166,10 @@ def load_project_config() -> None:
 
     MODEL = cfg.get("model", MODEL)
     MAX_DIFF_BYTES = cfg.get("max_diff_bytes", MAX_DIFF_BYTES)
-    
+    LITE_MODE = cfg.get("lite_mode", LITE_MODE)
+
     if "reviews" in cfg:
+
         raw_reviews = cfg["reviews"]
         if isinstance(raw_reviews, str):
             REVIEWS = [r.strip() for r in raw_reviews.split(",") if r.strip()]
@@ -276,6 +280,10 @@ def get_file_content(path: str) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 def call_llm(system_prompt: str, user_content: str, max_tokens: int = 2500) -> Optional[str]:
+    # Use simpler prompts if LITE_MODE is active
+    if LITE_MODE:
+        system_prompt += "\nKeep suggestions extremely brief. Focus only on critical bugs."
+
     payload = json.dumps({
         "model": MODEL,
         "messages": [
@@ -295,14 +303,30 @@ def call_llm(system_prompt: str, user_content: str, max_tokens: int = 2500) -> O
         },
         method="POST",
     )
-    try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            data = json.loads(resp.read())
-            return data["choices"][0]["message"]["content"]
-    except urllib.error.HTTPError as exc:
-        print(f"  LLM API error {exc.code}: {exc.read().decode()}", file=sys.stderr)
-    except Exception as exc:
-        print(f"  LLM call failed: {exc}", file=sys.stderr)
+
+    max_retries = 3
+    for attempt in range(max_retries):
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                data = json.loads(resp.read())
+                return data["choices"][0]["message"]["content"]
+        except (urllib.error.HTTPError, urllib.error.URLError) as exc:
+            # Retry on 503 or generic connection errors (often model loading)
+            is_retryable = isinstance(exc, urllib.error.URLError) or (isinstance(exc, urllib.error.HTTPError) and exc.code in [502, 503, 504, 429])
+            if is_retryable and attempt < max_retries - 1:
+                wait = (attempt + 1) * 5
+                print(f"  LLM call failed ({exc}), retrying in {wait}s... ({attempt + 1}/{max_retries})")
+                time.sleep(wait)
+                continue
+            
+            if isinstance(exc, urllib.error.HTTPError):
+                print(f"  LLM API error {exc.code}: {exc.read().decode()}", file=sys.stderr)
+            else:
+                print(f"  LLM call failed: {exc}", file=sys.stderr)
+            break
+        except Exception as exc:
+            print(f"  LLM call failed: {exc}", file=sys.stderr)
+            break
     return None
 
 
