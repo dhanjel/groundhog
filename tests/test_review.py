@@ -620,6 +620,46 @@ class TestPostPrReview(unittest.TestCase):
 # load_project_config
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# is_ignored
+# ---------------------------------------------------------------------------
+
+class TestIsIgnored(unittest.TestCase):
+
+    def setUp(self):
+        # Save and clear project-level patterns before each test
+        self.orig_patterns = list(review.IGNORE_PATTERNS)
+        review.IGNORE_PATTERNS.clear()
+
+    def tearDown(self):
+        review.IGNORE_PATTERNS.clear()
+        review.IGNORE_PATTERNS.extend(self.orig_patterns)
+
+    def test_go_sum_is_ignored(self):
+        self.assertTrue(review.is_ignored("go.sum"))
+
+    def test_main_go_not_ignored(self):
+        self.assertFalse(review.is_ignored("main.go"))
+
+    def test_vendor_path_is_ignored(self):
+        self.assertTrue(review.is_ignored("vendor/github.com/foo/bar.go"))
+
+    def test_generated_go_extension_is_ignored(self):
+        self.assertTrue(review.is_ignored("api/types.generated.go"))
+
+    def test_project_level_pattern_extends_ignore(self):
+        review.IGNORE_PATTERNS.append("*.pb.go")
+        self.assertTrue(review.is_ignored("service.pb.go"))
+
+    def test_project_level_pattern_does_not_affect_other_files(self):
+        review.IGNORE_PATTERNS.append("special_file.go")
+        self.assertFalse(review.is_ignored("main.go"))
+
+
+# ---------------------------------------------------------------------------
+# load_project_config (ignore_patterns)
+# ---------------------------------------------------------------------------
+
 class TestLoadProjectConfig(unittest.TestCase):
 
     def setUp(self):
@@ -628,12 +668,16 @@ class TestLoadProjectConfig(unittest.TestCase):
         self.orig_reviews = list(review.REVIEWS)
         self.orig_max_diff = review.MAX_DIFF_BYTES
         self.orig_configs = {k: v.copy() for k, v in review.REVIEW_CONFIGS.items()}
+        self.orig_ignore_patterns = list(review.IGNORE_PATTERNS)
+        review.IGNORE_PATTERNS.clear()
 
     def tearDown(self):
         review.MODEL = self.orig_model
         review.REVIEWS = self.orig_reviews
         review.MAX_DIFF_BYTES = self.orig_max_diff
         review.REVIEW_CONFIGS = self.orig_configs
+        review.IGNORE_PATTERNS.clear()
+        review.IGNORE_PATTERNS.extend(self.orig_ignore_patterns)
 
     @patch("os.path.exists")
     @patch("builtins.open", new_callable=unittest.mock.mock_open, read_data='{"model": "gpt-4", "max_diff_bytes": 123}')
@@ -674,6 +718,15 @@ class TestLoadProjectConfig(unittest.TestCase):
         with patch("review.yaml", None):
             review.load_project_config()
             self.assertNotEqual(review.MODEL, "gpt-yaml")
+
+    @patch("os.path.exists")
+    @patch("builtins.open", new_callable=unittest.mock.mock_open,
+           read_data='{"ignore_patterns": ["*.proto", "docs/**"]}')
+    def test_loads_ignore_patterns_from_config(self, mock_open, mock_exists):
+        mock_exists.side_effect = lambda p: p == ".groundhog.json"
+        review.load_project_config()
+        self.assertIn("*.proto", review.IGNORE_PATTERNS)
+        self.assertIn("docs/**", review.IGNORE_PATTERNS)
 
 
 # ---------------------------------------------------------------------------

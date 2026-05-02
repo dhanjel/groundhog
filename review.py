@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Groundhog AI Review — multi-angle AI code review with inline PR comments."""
 
+import fnmatch
 import json
 import os
 import re
@@ -35,6 +36,27 @@ MAX_DIFF_BYTES = int(os.environ.get("MAX_DIFF_BYTES", "60000"))
 BASE_REF = os.environ.get("BASE_REF")
 HEAD_SHA = os.environ.get("HEAD_SHA")
 COMMENT_BODY = os.environ.get("COMMENT_BODY")
+
+IGNORE_PATTERNS: List[str] = []
+
+DEFAULT_IGNORE_PATTERNS: List[str] = [
+    "*.pb.go", "*.generated.go",
+    "vendor/**", "**/vendor/**",
+    "*.min.js", "*.min.css",
+    "go.sum", "package-lock.json", "yarn.lock",
+    "poetry.lock", "Pipfile.lock", "*.lock",
+]
+
+
+def is_ignored(path: str) -> bool:
+    """Return True if path matches any default or project-level ignore pattern."""
+    all_patterns = DEFAULT_IGNORE_PATTERNS + IGNORE_PATTERNS
+    basename = os.path.basename(path)
+    return any(
+        fnmatch.fnmatch(path, p) or fnmatch.fnmatch(basename, p)
+        for p in all_patterns
+    )
+
 
 # ---------------------------------------------------------------------------
 # Review type definitions
@@ -143,7 +165,7 @@ REVIEW_CONFIGS = {
 
 def load_project_config() -> None:
     """Load project-specific configuration from .groundhog.yaml or .groundhog.json."""
-    global MODEL, REVIEWS, MAX_DIFF_BYTES, REVIEW_CONFIGS, LITE_MODE
+    global MODEL, REVIEWS, MAX_DIFF_BYTES, REVIEW_CONFIGS, LITE_MODE, IGNORE_PATTERNS
     
     cfg = None
     if os.path.exists(".groundhog.json"):
@@ -190,6 +212,11 @@ def load_project_config() -> None:
     if "custom_reviews" in cfg and isinstance(cfg["custom_reviews"], dict):
         print(f"  Loading {len(cfg['custom_reviews'])} custom review types")
         REVIEW_CONFIGS.update(cfg["custom_reviews"])
+
+    if "ignore_patterns" in cfg:
+        raw = cfg["ignore_patterns"]
+        if isinstance(raw, list):
+            IGNORE_PATTERNS.extend(str(p) for p in raw)
 
 
 # ---------------------------------------------------------------------------
@@ -285,6 +312,15 @@ def chunk_diff(diff_text: str, max_bytes: int) -> List[str]:
     # Split by 'diff --git ' but keep the delimiter
     file_diffs = re.split(r"^(?=(?:diff --git ))", diff_text, flags=re.MULTILINE)
     file_diffs = [d for d in file_diffs if d.strip()]
+    # Filter out ignored files
+    filtered = []
+    for d in file_diffs:
+        m = re.search(r"^\+\+\+ b/(.*)", d, re.MULTILINE)
+        if m and is_ignored(m.group(1)):
+            print(f"  Skipping ignored file in diff: {m.group(1)}")
+            continue
+        filtered.append(d)
+    file_diffs = filtered
 
     def get_priority(d: str) -> int:
         # Lower is higher priority
@@ -752,6 +788,11 @@ def main() -> None:
         return
 
     valid_lines = parse_diff(diff)
+    # Filter out ignored files
+    ignored_files = [f for f in valid_lines if is_ignored(f)]
+    if ignored_files:
+        print(f"  Skipping {len(ignored_files)} ignored file(s): {', '.join(ignored_files)}")
+        valid_lines = {k: v for k, v in valid_lines.items() if not is_ignored(k)}
     changed_files = list(valid_lines.keys())
     print(f"Changed files ({len(changed_files)}): {', '.join(changed_files)}")
 
