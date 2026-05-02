@@ -8,6 +8,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from typing import Dict, List, Optional, Set, Union
 
 # ---------------------------------------------------------------------------
 # Configuration from environment
@@ -108,14 +109,14 @@ def get_diff() -> str:
     return result.stdout
 
 
-def parse_diff(diff_text: str) -> dict[str, set[int]]:
+def parse_diff(diff_text: str) -> Dict[str, Set[int]]:
     """Return {filename: set_of_new_file_line_numbers} for lines present in the diff.
 
     Only lines that exist in the new version of the file (added + context lines)
     are tracked — those are the only valid targets for Forgejo inline comments.
     """
-    files: dict[str, set[int]] = {}
-    current_file: str | None = None
+    files: Dict[str, Set[int]] = {}
+    current_file: Optional[str] = None
     current_new_line = 0
 
     for raw in diff_text.splitlines():
@@ -145,7 +146,7 @@ def parse_diff(diff_text: str) -> dict[str, set[int]]:
 
     return files
 
-def get_file_content(path: str) -> str | None:
+def get_file_content(path: str) -> Optional[str]:
     """Read the full content of a file from the current workspace."""
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
@@ -159,7 +160,7 @@ def get_file_content(path: str) -> str | None:
 # LLM calls
 # ---------------------------------------------------------------------------
 
-def call_llm(system_prompt: str, user_content: str, max_tokens: int = 2500) -> str | None:
+def call_llm(system_prompt: str, user_content: str, max_tokens: int = 2500) -> Optional[str]:
     payload = json.dumps({
         "model": MODEL,
         "messages": [
@@ -190,7 +191,7 @@ def call_llm(system_prompt: str, user_content: str, max_tokens: int = 2500) -> s
     return None
 
 
-def parse_llm_json(content: str | None) -> dict | None:
+def parse_llm_json(content: Optional[str]) -> Optional[dict]:
     if content is None:
         return None
     # Strip markdown code fences in case the model ignores instructions
@@ -206,7 +207,7 @@ def parse_llm_json(content: str | None) -> dict | None:
 # Forgejo API
 # ---------------------------------------------------------------------------
 
-def forgejo_request(method: str, path: str, data: dict | None = None) -> dict | list | None:
+def forgejo_request(method: str, path: str, data: Optional[dict] = None) -> Union[dict, list, None]:
     url = f"{API_BASE}/{path}"
     payload = json.dumps(data).encode() if data is not None else None
     req = urllib.request.Request(
@@ -230,7 +231,7 @@ def forgejo_request(method: str, path: str, data: dict | None = None) -> dict | 
     return None
 
 
-def post_pr_review(review_type: str, summary: str, raw_comments: list, valid_lines: dict[str, set[int]]) -> list | None:
+def post_pr_review(review_type: str, summary: str, raw_comments: list, valid_lines: Dict[str, Set[int]]) -> Optional[list]:
     """Post an inline PR review. Returns the list of validated inline comments, or None on failure."""
     config = REVIEW_CONFIGS[review_type]
     header = f"## {config['emoji']} {config['label']}\n\n{summary}"
