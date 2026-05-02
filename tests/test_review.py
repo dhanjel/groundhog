@@ -418,26 +418,26 @@ class TestLoadProjectConfig(unittest.TestCase):
         review.REVIEW_CONFIGS = self.orig_configs
 
     @patch("os.path.exists")
-    @patch("builtins.open", new_callable=unittest.mock.mock_open, read_data="model: 'gpt-4'\nmax_diff_bytes: 123")
+    @patch("builtins.open", new_callable=unittest.mock.mock_open, read_data='{"model": "gpt-4", "max_diff_bytes": 123}')
     def test_overrides_basic_settings(self, mock_open, mock_exists):
-        mock_exists.side_effect = lambda p: p == ".groundhog.yaml"
+        mock_exists.side_effect = lambda p: p == ".groundhog.json"
         review.load_project_config()
         self.assertEqual(review.MODEL, "gpt-4")
         self.assertEqual(review.MAX_DIFF_BYTES, 123)
 
     @patch("os.path.exists")
-    @patch("builtins.open", new_callable=unittest.mock.mock_open, read_data="extra_instructions: 'Be nice'")
+    @patch("builtins.open", new_callable=unittest.mock.mock_open, read_data='{"extra_instructions": "Be nice"}')
     def test_applies_extra_instructions(self, mock_open, mock_exists):
-        mock_exists.side_effect = lambda p: p == ".groundhog.yaml"
+        mock_exists.side_effect = lambda p: p == ".groundhog.json"
         # Ensure 'code' config exists
         review.REVIEW_CONFIGS["code"] = {"system_prompt": "Prompt"}
         review.load_project_config()
         self.assertIn("Be nice", review.REVIEW_CONFIGS["code"]["system_prompt"])
 
     @patch("os.path.exists")
-    @patch("builtins.open", new_callable=unittest.mock.mock_open, read_data="custom_reviews:\n  new:\n    label: 'L'\n    emoji: 'E'\n    system_prompt: 'P'")
+    @patch("builtins.open", new_callable=unittest.mock.mock_open, read_data='{"custom_reviews": {"new": {"label": "L", "emoji": "E", "system_prompt": "P"}}}')
     def test_adds_custom_reviews(self, mock_open, mock_exists):
-        mock_exists.side_effect = lambda p: p == ".groundhog.yaml"
+        mock_exists.side_effect = lambda p: p == ".groundhog.json"
         review.load_project_config()
         self.assertIn("new", review.REVIEW_CONFIGS)
         self.assertEqual(review.REVIEW_CONFIGS["new"]["label"], "L")
