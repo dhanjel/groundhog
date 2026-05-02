@@ -261,6 +261,56 @@ def parse_diff(diff_text: str) -> Dict[str, Set[int]]:
 
     return files
 
+
+def gather_context(files: List[str], max_bytes: int) -> str:
+    """Read full content of multiple files and return as a formatted string."""
+    context_blocks = []
+    for path in files:
+        content = get_file_content(path)
+        if content:
+            if len(content.encode()) < max_bytes:
+                context_blocks.append(f"File: {path}\n---\n{content}\n---")
+    return "\n\n".join(context_blocks)
+
+
+def chunk_diff(diff_text: str, max_bytes: int) -> List[str]:
+    """Split a large diff into multiple chunks, prioritizing logical changes."""
+    # Split by 'diff --git ' but keep the delimiter
+    file_diffs = re.split(r"^(?=(?:diff --git ))", diff_text, flags=re.MULTILINE)
+    file_diffs = [d for d in file_diffs if d.strip()]
+
+    def get_priority(d: str) -> int:
+        # Lower is higher priority
+        m = re.search(r"^\+\+\+ b/(.*)", d, re.MULTILINE)
+        if not m: return 100
+        path = m.group(1).lower()
+        if any(path.endswith(ext) for ext in [".py", ".go", ".js", ".ts", ".c", ".cpp", ".java", ".rs", ".php", ".rb"]): return 0
+        if "test" in path: return 50
+        if any(path.endswith(ext) for ext in [".md", ".txt", ".json", ".yaml", ".yml", ".png", ".jpg", ".svg"]): return 80
+        return 20
+
+    file_diffs.sort(key=get_priority)
+
+    chunks = []
+    current_chunk = ""
+    for d in file_diffs:
+        # Truncate single file if it exceeds limit on its own
+        if len(d.encode()) > max_bytes:
+            print(f"  Warning: Single file diff is too large ({len(d.encode())} bytes), truncating.")
+            d = d.encode()[:max_bytes].decode(errors="replace")
+
+        if len((current_chunk + d).encode()) <= max_bytes:
+            current_chunk += d
+        else:
+            if current_chunk:
+                chunks.append(current_chunk)
+            current_chunk = d
+
+    if current_chunk:
+        chunks.append(current_chunk)
+    
+    return chunks
+
 def get_file_content(path: str) -> Optional[str]:
     """Read the full content of a file from the current workspace."""
     try:
@@ -464,16 +514,10 @@ def format_overview_comment(review_type: str, summary: str, inline: list) -> str
 # Entry point
 # ---------------------------------------------------------------------------
 
-def run_reviews(review_types: List[str], diff: str, valid_lines: Dict[str, Set[int]], context_str: str) -> None:
-    diff_truncated = diff
-    if len(diff.encode()) > MAX_DIFF_BYTES:
-        diff_truncated = diff.encode()[:MAX_DIFF_BYTES].decode(errors="replace")
-        print(f"  Diff truncated to {MAX_DIFF_BYTES} bytes for LLM")
-
-    user_message = f"Review this PR diff. I have also provided the full content of the modified files for context.\n\n"
-    if context_str:
-        user_message += f"FULL FILE CONTEXT:\n\n{context_str}\n\n"
-    user_message += f"PR DIFF:\n\n```diff\n{diff_truncated}\n```"
+def run_reviews(review_types: List[str], diff: str, valid_lines: Dict[str, Set[int]]) -> None:
+    chunks = chunk_diff(diff, MAX_DIFF_BYTES)
+    if len(chunks) > 1:
+        print(f"  Diff is large ({len(diff.encode())} bytes) — split into {len(chunks)} chunks for review.")
 
     for review_type in review_types:
         if review_type not in REVIEW_CONFIGS:
@@ -483,25 +527,52 @@ def run_reviews(review_types: List[str], diff: str, valid_lines: Dict[str, Set[i
         config = REVIEW_CONFIGS[review_type]
         print(f"\nRunning {config['emoji']} {config['label']}...")
 
-        content = call_llm(config["system_prompt"], user_message)
-        parsed = parse_llm_json(content)
+        all_raw_comments = []
+        all_summaries = []
 
-        if not parsed:
-            print("  No valid response received — skipping.")
+        for i, chunk_diff_text in enumerate(chunks):
+            if len(chunks) > 1:
+                print(f"  Reviewing chunk {i+1}/{len(chunks)}...")
+            
+            # Identify which files are in this chunk for context gathering
+            chunk_files = []
+            for line in chunk_diff_text.splitlines():
+                if line.startswith("+++ b/"):
+                    chunk_files.append(line[6:])
+            
+            context_str = gather_context(chunk_files, MAX_DIFF_BYTES)
+
+            user_message = f"Review this PR diff chunk. I have also provided the full content of the modified files for context.\n\n"
+            if context_str:
+                user_message += f"FULL FILE CONTEXT:\n\n{context_str}\n\n"
+            user_message += f"PR DIFF CHUNK:\n\n```diff\n{chunk_diff_text}\n```"
+
+            content = call_llm(config["system_prompt"], user_message)
+            parsed = parse_llm_json(content)
+
+            if parsed:
+                summary = parsed.get("summary", "").strip()
+                if summary:
+                    all_summaries.append(summary)
+                all_raw_comments.extend(parsed.get("comments", []))
+
+        if not all_summaries and not all_raw_comments:
+            print("  No valid response received from any chunk — skipping.")
             continue
 
-        summary = parsed.get("summary", "*(No summary provided.)*")
-        raw_comments = parsed.get("comments", [])
-        print(f"  Received {len(raw_comments)} inline comment(s) from LLM")
+        # Combine results
+        combined_summary = "\n\n---\n\n".join(all_summaries) if all_summaries else "*(No summary provided.)*"
+        
+        print(f"  Received {len(all_raw_comments)} total inline comment(s) from LLM")
 
-        inline = post_pr_review(review_type, summary, raw_comments, valid_lines)
+        inline = post_pr_review(review_type, combined_summary, all_raw_comments, valid_lines)
         if inline is None:
             print(f"  Failed to post inline review", file=sys.stderr)
             continue
         print(f"  Posted inline review with {len(inline)} comment(s)")
 
         marker = f"<!-- groundhog:review:{review_type} -->"
-        overview = format_overview_comment(review_type, summary, inline)
+        overview = format_overview_comment(review_type, combined_summary, inline)
         upsert_pr_comment(marker, overview)
 
 
@@ -539,16 +610,28 @@ def run_describe(diff: str, force: bool = False) -> None:
             print("  Successfully updated PR description.")
 
 
-def run_ask(question: str, diff: str, context: str) -> None:
+def run_ask(question: str, diff: str, files: List[str]) -> None:
     if not question:
         print("  No question provided for /ask")
         return
+    
+    context = gather_context(files, MAX_DIFF_BYTES)
+    
     prompt = "You are a senior developer answering a question about a pull request."
     user_message = (
         f"User question: {question}\n\n"
         f"FULL FILE CONTEXT:\n\n{context}\n\n"
         f"PR DIFF:\n\n```diff\n{diff}\n```"
     )
+    # Truncate if diff is too massive for /ask too
+    if len(user_message.encode()) > MAX_DIFF_BYTES + 20000:
+        diff_trunc = diff.encode()[:MAX_DIFF_BYTES].decode(errors="replace")
+        user_message = (
+            f"User question: {question}\n\n"
+            f"FULL FILE CONTEXT:\n\n{context}\n\n"
+            f"PR DIFF (TRUNCATED):\n\n```diff\n{diff_trunc}\n```"
+        )
+
     print(f"\nAnswering question: {question}...")
     answer = call_llm(prompt, user_message, max_tokens=1500)
     if answer:
@@ -601,15 +684,6 @@ def main() -> None:
     changed_files = list(valid_lines.keys())
     print(f"Changed files ({len(changed_files)}): {', '.join(changed_files)}")
 
-    # 4. Gather context
-    context_blocks = []
-    for path in changed_files:
-        content = get_file_content(path)
-        if content:
-            if len(content.encode()) < MAX_DIFF_BYTES:
-                context_blocks.append(f"File: {path}\n---\n{content}\n---")
-    context_str = "\n\n".join(context_blocks)
-
     # 5. Execute command
     if cmd_info:
         cmd = cmd_info["cmd"]
@@ -617,19 +691,19 @@ def main() -> None:
             target_reviews = REVIEWS
             if cmd_info["args"]:
                 target_reviews = [r.strip() for r in cmd_info["args"].split(",") if r.strip() in REVIEW_CONFIGS]
-            run_reviews(target_reviews, diff, valid_lines, context_str)
+            run_reviews(target_reviews, diff, valid_lines)
         elif cmd == "describe":
             run_describe(diff, force=True)
         elif cmd == "ask":
-            run_ask(cmd_info["args"], diff, context_str)
+            run_ask(cmd_info["args"], diff, changed_files)
         elif cmd == "improve":
-            run_reviews(["improve"], diff, valid_lines, context_str)
+            run_reviews(["improve"], diff, valid_lines)
         else:
             print(f"Unknown command: /{cmd}")
     else:
         # Standard PR event trigger
         run_describe(diff)
-        run_reviews(REVIEWS, diff, valid_lines, context_str)
+        run_reviews(REVIEWS, diff, valid_lines)
 
 
 if __name__ == "__main__":
