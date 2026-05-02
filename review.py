@@ -49,7 +49,7 @@ REVIEW_CONFIGS = {
             "You will receive a git diff. Return ONLY valid JSON — no markdown fences, no explanation outside the JSON. "
             "Use this exact structure:\n"
             '{"summary": "<overall review in markdown>", '
-            '"comments": [{"path": "<relative file path>", "line": <end line number>, "start_line": <optional start line number>, "body": "<markdown comment>"}]}\n\n'
+            '"comments": [{"path": "<relative file path>", "line": <end line number>, "start_line": <optional start line number>, "severity": "<level>", "body": "<markdown comment>"}]}\n\n'
             "Rules:\n"
             "- Only reference lines present in the diff (added or context lines, never deleted lines).\n"
             "- `line` must be the exact new-file line number shown in the diff hunk.\n"
@@ -58,6 +58,7 @@ REVIEW_CONFIGS = {
             "  ```suggestion\n"
             "  <new code>\n"
             "  ```\n"
+            "- Classify each comment with a severity level: \"critical\" (blocks merge, correctness/security issue), \"important\" (should fix before merge), \"minor\" (nice to have, non-blocking), \"nitpick\" (style or trivial).\n"
             "- Keep each comment concise and actionable — suggest a concrete fix where possible.\n"
             "- Omit files with no issues; omit nit-level style comments.\n"
             "- Maximum 15 inline comments total.\n"
@@ -76,7 +77,7 @@ REVIEW_CONFIGS = {
             "You will receive a git diff. Return ONLY valid JSON — no markdown fences, no explanation outside the JSON. "
             "Use this exact structure:\n"
             '{"summary": "<overall security assessment in markdown>", '
-            '"comments": [{"path": "<relative file path>", "line": <end line number>, "start_line": <optional start line number>, "body": "<markdown comment>"}]}\n\n'
+            '"comments": [{"path": "<relative file path>", "line": <end line number>, "start_line": <optional start line number>, "severity": "<level>", "body": "<markdown comment>"}]}\n\n'
             "Rules:\n"
             "- Only flag genuine security concerns — avoid false positives and theoretical issues.\n"
             "- Only reference lines present in the diff (added or context lines, never deleted lines).\n"
@@ -86,7 +87,7 @@ REVIEW_CONFIGS = {
             "  ```suggestion\n"
             "  <new code>\n"
             "  ```\n"
-            "- Assign a severity (Critical / High / Medium / Low) at the start of each comment body.\n"
+            "- Classify each comment with a severity level: \"critical\" (blocks merge, correctness/security issue), \"important\" (should fix before merge), \"minor\" (nice to have, non-blocking), \"nitpick\" (style or trivial).\n"
             "- Maximum 15 inline comments total.\n"
             "- If no security issues found, state that clearly in the summary and set comments to an empty array."
         ),
@@ -102,7 +103,7 @@ REVIEW_CONFIGS = {
             "You will receive a git diff. Return ONLY valid JSON — no markdown fences, no explanation outside the JSON. "
             "Use this exact structure:\n"
             '{"summary": "<overall usability assessment in markdown>", '
-            '"comments": [{"path": "<relative file path>", "line": <end line number>, "start_line": <optional start line number>, "body": "<markdown comment>"}]}\n\n'
+            '"comments": [{"path": "<relative file path>", "line": <end line number>, "start_line": <optional start line number>, "severity": "<level>", "body": "<markdown comment>"}]}\n\n'
             "Rules:\n"
             "- Only reference lines present in the diff (added or context lines, never deleted lines).\n"
             "- `line` must be the exact new-file line number shown in the diff hunk.\n"
@@ -111,6 +112,7 @@ REVIEW_CONFIGS = {
             "  ```suggestion\n"
             "  <new code>\n"
             "  ```\n"
+            "- Classify each comment with a severity level: \"critical\" (blocks merge, correctness/security issue), \"important\" (should fix before merge), \"minor\" (nice to have, non-blocking), \"nitpick\" (style or trivial).\n"
             "- Keep comments constructive and specific.\n"
             "- Maximum 15 inline comments total.\n"
             "- If no usability concerns found, say so in the summary and set comments to an empty array."
@@ -126,11 +128,12 @@ REVIEW_CONFIGS = {
             "You will receive a git diff. Return ONLY valid JSON — no markdown fences, no explanation outside the JSON. "
             "Use this exact structure:\n"
             '{"summary": "<overall improvement suggestions in markdown>", '
-            '"comments": [{"path": "<relative file path>", "line": <end line number>, "start_line": <optional start line number>, "body": "<markdown comment>"}]}\n\n'
+            '"comments": [{"path": "<relative file path>", "line": <end line number>, "start_line": <optional start line number>, "severity": "<level>", "body": "<markdown comment>"}]}\n\n'
             "Rules:\n"
             "- Only suggest clear improvements that don't change behavior.\n"
             "- `line` must be the exact new-file line number shown in the diff hunk.\n"
             "- **Actionable Fixes**: Use Forgejo's suggestion syntax for any refactoring suggestions.\n"
+            "- Classify each comment with a severity level: \"critical\" (blocks merge, correctness/security issue), \"important\" (should fix before merge), \"minor\" (nice to have, non-blocking), \"nitpick\" (style or trivial).\n"
             "- Maximum 15 inline comments total."
         ),
     },
@@ -396,11 +399,20 @@ def forgejo_request(method: str, path: str, data: Optional[dict] = None) -> Unio
     return None
 
 
-def post_pr_review(review_type: str, summary: str, raw_comments: list, valid_lines: Dict[str, Set[int]]) -> Optional[list]:
-    """Post an inline PR review. Returns the list of validated inline comments, or None on failure."""
+SEVERITY_BADGES = {
+    "critical":  "🚨 **Critical**\n\n",
+    "important": "⚠️ **Important**\n\n",
+    "minor":     "💡 **Minor**\n\n",
+    "nitpick":   "🔧 **Nitpick**\n\n",
+}
+
+
+def post_pr_review(review_type: str, summary: str, raw_comments: list, valid_lines: Dict[str, Set[int]]) -> Optional[tuple]:
+    """Post an inline PR review. Returns (inline_comments, severity_counts) or None on failure."""
     config = REVIEW_CONFIGS[review_type]
     header = f"## {config['emoji']} {config['label']}\n\n{summary}"
 
+    severity_counts: Dict[str, int] = {"critical": 0, "important": 0, "minor": 0, "nitpick": 0}
     inline = []
     skipped = 0
     for c in raw_comments:
@@ -408,9 +420,14 @@ def post_pr_review(review_type: str, summary: str, raw_comments: list, valid_lin
         line = c.get("line")
         start_line = c.get("start_line")
         body = c.get("body", "").strip()
+        severity = c.get("severity", "").lower() if c.get("severity") else None
         if not body:
             continue
         if path in valid_lines and isinstance(line, int) and line in valid_lines[path]:
+            # Prefix body with severity badge if severity is present
+            if severity and severity in SEVERITY_BADGES:
+                body = SEVERITY_BADGES[severity] + body
+                severity_counts[severity] += 1
             comment_payload = {"path": path, "new_position": line, "body": body}
             if isinstance(start_line, int) and start_line > 0 and start_line < line:
                 comment_payload["start_line"] = start_line
@@ -433,7 +450,7 @@ def post_pr_review(review_type: str, summary: str, raw_comments: list, valid_lin
             "comments": inline,
         },
     )
-    return inline if result is not None else None
+    return (inline, severity_counts) if result is not None else None
 
 
 def list_pr_comments() -> list:
@@ -469,7 +486,7 @@ def upsert_pr_comment(marker: str, body: str) -> bool:
     return False
 
 
-def format_overview_comment(review_type: str, summary: str, inline: list) -> str:
+def format_overview_comment(review_type: str, summary: str, inline: list, severity_counts: Optional[Dict[str, int]] = None) -> str:
     config = REVIEW_CONFIGS[review_type]
     marker = f"<!-- groundhog:review:{review_type} -->"
     sha_short = HEAD_SHA[:8]
@@ -480,8 +497,37 @@ def format_overview_comment(review_type: str, summary: str, inline: list) -> str
         f"",
         f"> Reviewed commit `{sha_short}`",
         f"",
-        summary,
     ]
+
+    # Severity breakdown table (Issue #26)
+    if severity_counts is not None and any(v > 0 for v in severity_counts.values()):
+        severity_rows = [
+            ("🚨 Critical",  severity_counts.get("critical", 0)),
+            ("⚠️ Important", severity_counts.get("important", 0)),
+            ("💡 Minor",     severity_counts.get("minor", 0)),
+            ("🔧 Nitpick",   severity_counts.get("nitpick", 0)),
+        ]
+        lines += [
+            "| Severity | Count |",
+            "|----------|-------|",
+        ]
+        for label, count in severity_rows:
+            if count > 0:
+                lines.append(f"| {label} | {count} |")
+        lines.append("")
+
+        # Verdict line
+        critical = severity_counts.get("critical", 0)
+        important = severity_counts.get("important", 0)
+        if critical > 0:
+            lines.append(f"> ⚠️ **{critical} critical issue(s) require attention before merging.**")
+        elif important > 0:
+            lines.append(f"> 💡 **{important} important issue(s) found.**")
+        else:
+            lines.append("> ✅ **No blocking issues found.**")
+        lines.append("")
+
+    lines.append(summary)
 
     if inline:
         count = len(inline)
@@ -565,14 +611,15 @@ def run_reviews(review_types: List[str], diff: str, valid_lines: Dict[str, Set[i
         
         print(f"  Received {len(all_raw_comments)} total inline comment(s) from LLM")
 
-        inline = post_pr_review(review_type, combined_summary, all_raw_comments, valid_lines)
-        if inline is None:
+        review_result = post_pr_review(review_type, combined_summary, all_raw_comments, valid_lines)
+        if review_result is None:
             print(f"  Failed to post inline review", file=sys.stderr)
             continue
+        inline, severity_counts = review_result
         print(f"  Posted inline review with {len(inline)} comment(s)")
 
         marker = f"<!-- groundhog:review:{review_type} -->"
-        overview = format_overview_comment(review_type, combined_summary, inline)
+        overview = format_overview_comment(review_type, combined_summary, inline, severity_counts)
         upsert_pr_comment(marker, overview)
 
 
