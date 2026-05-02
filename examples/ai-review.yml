@@ -1,0 +1,25 @@
+# Drop this file into .forgejo/workflows/ in any repository.
+# Required secrets/vars (set at org or repo level):
+#   vars.LITELLM_URL   — your LiteLLM base URL
+#   secrets.LITELLM_TOKEN — your LiteLLM API token
+
+name: AI Code Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+jobs:
+  ai-review:
+    runs-on: ubuntu-latest
+    # Only review PRs, not draft PRs
+    if: github.event.pull_request.draft == false
+    steps:
+      - uses: pixbit/groundhog@main
+        with:
+          litellm-url: ${{ vars.LITELLM_URL }}
+          litellm-token: ${{ secrets.LITELLM_TOKEN }}
+          gitea-token: ${{ secrets.GITHUB_TOKEN }}
+          # model: primary          # override LiteLLM model if needed
+          # reviews: code,security  # omit usability review for this repo
+          # max-diff-bytes: '40000' # tighten context window usage

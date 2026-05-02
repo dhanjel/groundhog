@@ -1,0 +1,353 @@
+"""Unit tests for review.py — pure functions and mocked API calls."""
+
+import os
+import sys
+import unittest
+from unittest.mock import patch, call
+
+# Stub required env vars before importing the module so the module-level
+# constant assignments don't KeyError.
+_STUBS = {
+    "LITELLM_URL": "http://litellm.stub",
+    "LITELLM_TOKEN": "tok-stub",
+    "GITEA_TOKEN": "gitea-stub",
+    "REPO": "owner/repo",
+    "PR_NUMBER": "7",
+    "BASE_REF": "main",
+    "HEAD_SHA": "abcdef1234567890",
+    "SERVER_URL": "https://git.stub",
+}
+for k, v in _STUBS.items():
+    os.environ.setdefault(k, v)
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import review  # noqa: E402  (import after env setup is intentional)
+
+
+# ---------------------------------------------------------------------------
+# parse_diff
+# ---------------------------------------------------------------------------
+
+class TestParseDiff(unittest.TestCase):
+
+    def _diff(self, *hunks, filename="main.go"):
+        header = f"diff --git a/{filename} b/{filename}\n--- a/{filename}\n+++ b/{filename}\n"
+        return header + "\n".join(hunks)
+
+    def test_added_and_context_lines_tracked(self):
+        # Hunk starts at new-file line 10
+        diff = self._diff(
+            "@@ -10,4 +10,6 @@",
+            " context",     # line 10
+            "+added1",      # line 11
+            "+added2",      # line 12
+            " context2",    # line 13
+            "-removed",     # not in new file
+            " last",        # line 14
+        )
+        result = review.parse_diff(diff)
+        self.assertEqual(result["main.go"], {10, 11, 12, 13, 14})
+
+    def test_removed_lines_not_tracked(self):
+        diff = self._diff(
+            "@@ -1,3 +1,2 @@",
+            " keep",    # line 1
+            "-remove",  # removed — no entry
+            " keep2",   # line 2
+        )
+        result = review.parse_diff(diff)
+        self.assertEqual(result["main.go"], {1, 2})
+
+    def test_multiple_files(self):
+        diff = (
+            "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n"
+            "@@ -1,1 +1,2 @@\n line1\n+line2\n"
+            "diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n"
+            "@@ -5,1 +5,1 @@\n+replaced\n"
+        )
+        result = review.parse_diff(diff)
+        self.assertEqual(result["a.go"], {1, 2})
+        self.assertEqual(result["b.go"], {5})
+
+    def test_multiple_hunks_in_one_file(self):
+        diff = self._diff(
+            "@@ -1,2 +1,3 @@",
+            " line1",   # 1
+            "+added",   # 2
+            " line2",   # 3
+            "@@ -10,2 +11,3 @@",
+            " line10",  # 11
+            "+added2",  # 12
+            " line11",  # 13
+        )
+        result = review.parse_diff(diff)
+        self.assertEqual(result["main.go"], {1, 2, 3, 11, 12, 13})
+
+    def test_no_newline_marker_skipped(self):
+        # "\ No newline at end of file" must not advance the line counter
+        diff = self._diff(
+            "@@ -1,1 +1,1 @@",
+            "+only line",
+            "\\ No newline at end of file",
+        )
+        result = review.parse_diff(diff)
+        self.assertEqual(result["main.go"], {1})
+
+    def test_empty_diff_returns_empty(self):
+        self.assertEqual(review.parse_diff(""), {})
+
+    def test_deleted_file_not_tracked(self):
+        # When a file is deleted, +++ points to /dev/null, not +++ b/...
+        # parse_diff only tracks lines starting with "+++ b/" so this is a no-op.
+        diff = (
+            "diff --git a/gone.go b/gone.go\n"
+            "--- a/gone.go\n"
+            "+++ /dev/null\n"
+            "@@ -1,2 +0,0 @@\n"
+            "-line1\n"
+            "-line2\n"
+        )
+        result = review.parse_diff(diff)
+        self.assertNotIn("gone.go", result)
+        self.assertNotIn("/dev/null", result)
+
+    def test_new_file_all_added(self):
+        diff = (
+            "diff --git a/new.go b/new.go\n"
+            "new file mode 100644\n"
+            "--- /dev/null\n"
+            "+++ b/new.go\n"
+            "@@ -0,0 +1,3 @@\n"
+            "+package main\n"
+            "+\n"
+            "+func main() {}\n"
+        )
+        result = review.parse_diff(diff)
+        self.assertEqual(result["new.go"], {1, 2, 3})
+
+
+# ---------------------------------------------------------------------------
+# parse_llm_json
+# ---------------------------------------------------------------------------
+
+class TestParseLlmJson(unittest.TestCase):
+
+    def test_valid_json(self):
+        result = review.parse_llm_json('{"summary": "ok", "comments": []}')
+        self.assertEqual(result, {"summary": "ok", "comments": []})
+
+    def test_strips_json_fence(self):
+        content = '```json\n{"summary": "ok", "comments": []}\n```'
+        self.assertEqual(review.parse_llm_json(content), {"summary": "ok", "comments": []})
+
+    def test_strips_plain_fence(self):
+        content = '```\n{"summary": "ok", "comments": []}\n```'
+        self.assertEqual(review.parse_llm_json(content), {"summary": "ok", "comments": []})
+
+    def test_invalid_json_returns_none(self):
+        self.assertIsNone(review.parse_llm_json("this is not json"))
+
+    def test_none_input_returns_none(self):
+        self.assertIsNone(review.parse_llm_json(None))
+
+    def test_inline_comments_structure(self):
+        payload = {
+            "summary": "Looks fine",
+            "comments": [
+                {"path": "main.go", "line": 42, "body": "Use errors.As here"}
+            ],
+        }
+        import json
+        result = review.parse_llm_json(json.dumps(payload))
+        self.assertEqual(len(result["comments"]), 1)
+        self.assertEqual(result["comments"][0]["line"], 42)
+
+
+# ---------------------------------------------------------------------------
+# format_overview_comment
+# ---------------------------------------------------------------------------
+
+class TestFormatOverviewComment(unittest.TestCase):
+
+    def test_marker_is_first_line(self):
+        out = review.format_overview_comment("code", "summary", [])
+        self.assertEqual(out.splitlines()[0], "<!-- groundhog:review:code -->")
+
+    def test_marker_is_type_specific(self):
+        for rtype in ("code", "security", "usability"):
+            out = review.format_overview_comment(rtype, "s", [])
+            self.assertIn(f"<!-- groundhog:review:{rtype} -->", out)
+
+    def test_no_inline_shows_fallback_text(self):
+        out = review.format_overview_comment("code", "All good.", [])
+        self.assertIn("No inline comments", out)
+
+    def test_no_inline_omits_details_block(self):
+        out = review.format_overview_comment("code", "All good.", [])
+        self.assertNotIn("<details>", out)
+
+    def test_with_inline_includes_details_block(self):
+        inline = [{"path": "foo.go", "new_position": 5, "body": "Fix this."}]
+        out = review.format_overview_comment("code", "summary", inline)
+        self.assertIn("<details>", out)
+        self.assertIn("</details>", out)
+
+    def test_inline_file_and_line_shown(self):
+        inline = [{"path": "foo.go", "new_position": 5, "body": "Fix this."}]
+        out = review.format_overview_comment("code", "summary", inline)
+        self.assertIn("foo.go:5", out)
+        self.assertIn("Fix this.", out)
+
+    def test_summary_appears_before_details(self):
+        inline = [{"path": "a.go", "new_position": 1, "body": "note"}]
+        out = review.format_overview_comment("code", "My summary.", inline)
+        summary_pos = out.index("My summary.")
+        details_pos = out.index("<details>")
+        self.assertLess(summary_pos, details_pos)
+
+    def test_commit_sha_shown(self):
+        out = review.format_overview_comment("code", "s", [])
+        # HEAD_SHA stub is "abcdef1234567890"; first 8 chars shown
+        self.assertIn("abcdef12", out)
+
+    def test_singular_comment_noun(self):
+        inline = [{"path": "a.go", "new_position": 1, "body": "b"}]
+        out = review.format_overview_comment("code", "s", inline)
+        self.assertIn("1 inline comment", out)
+        self.assertNotIn("1 inline comments", out)
+
+    def test_plural_comment_noun(self):
+        inline = [
+            {"path": "a.go", "new_position": 1, "body": "b1"},
+            {"path": "b.go", "new_position": 2, "body": "b2"},
+        ]
+        out = review.format_overview_comment("code", "s", inline)
+        self.assertIn("2 inline comments", out)
+
+    def test_correct_emoji_per_type(self):
+        for rtype, emoji in [("code", "🔍"), ("security", "🔐"), ("usability", "🧑‍💻")]:
+            out = review.format_overview_comment(rtype, "s", [])
+            self.assertIn(emoji, out)
+
+
+# ---------------------------------------------------------------------------
+# post_pr_review (mocked forgejo_request)
+# ---------------------------------------------------------------------------
+
+class TestPostPrReview(unittest.TestCase):
+
+    @patch("review.forgejo_request")
+    def test_filters_out_invalid_line(self, mock_req):
+        mock_req.return_value = {"id": 1}
+        valid = {"main.go": {10, 11}}
+        raw = [
+            {"path": "main.go", "line": 10, "body": "valid"},
+            {"path": "main.go", "line": 99, "body": "bad line"},
+            {"path": "other.go", "line": 5, "body": "bad file"},
+        ]
+        result = review.post_pr_review("code", "summary", raw, valid)
+        self.assertIsNotNone(result)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["new_position"], 10)
+
+    @patch("review.forgejo_request")
+    def test_returns_none_on_api_failure(self, mock_req):
+        mock_req.return_value = None
+        result = review.post_pr_review("code", "summary", [], {})
+        self.assertIsNone(result)
+
+    @patch("review.forgejo_request")
+    def test_skips_blank_body_comments(self, mock_req):
+        mock_req.return_value = {"id": 1}
+        valid = {"a.go": {5}}
+        raw = [
+            {"path": "a.go", "line": 5, "body": "   "},
+            {"path": "a.go", "line": 5, "body": "real comment"},
+        ]
+        result = review.post_pr_review("code", "summary", raw, valid)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["body"], "real comment")
+
+    @patch("review.forgejo_request")
+    def test_passes_head_sha_as_commit_id(self, mock_req):
+        mock_req.return_value = {"id": 1}
+        review.post_pr_review("code", "summary", [], {})
+        _, kwargs = mock_req.call_args if mock_req.call_args.kwargs else (mock_req.call_args.args, {})
+        posted_body = mock_req.call_args[0][2]  # third positional arg is data dict
+        self.assertEqual(posted_body["commit_id"], review.HEAD_SHA)
+
+    @patch("review.forgejo_request")
+    def test_empty_raw_comments_posts_zero_inline(self, mock_req):
+        mock_req.return_value = {"id": 1}
+        result = review.post_pr_review("code", "summary", [], {"a.go": {1}})
+        self.assertEqual(result, [])
+
+
+# ---------------------------------------------------------------------------
+# upsert_pr_comment (mocked list_pr_comments + forgejo_request)
+# ---------------------------------------------------------------------------
+
+class TestUpsertPrComment(unittest.TestCase):
+
+    @patch("review.forgejo_request")
+    @patch("review.list_pr_comments")
+    def test_creates_when_no_existing_comment(self, mock_list, mock_req):
+        mock_list.return_value = []
+        mock_req.return_value = {"id": 55}
+        marker = "<!-- groundhog:review:code -->"
+
+        result = review.upsert_pr_comment(marker, "body text")
+
+        self.assertTrue(result)
+        mock_req.assert_called_once_with(
+            "POST",
+            f"repos/{review.REPO}/issues/{review.PR_NUMBER}/comments",
+            {"body": "body text"},
+        )
+
+    @patch("review.forgejo_request")
+    @patch("review.list_pr_comments")
+    def test_patches_existing_comment(self, mock_list, mock_req):
+        marker = "<!-- groundhog:review:code -->"
+        mock_list.return_value = [
+            {"id": 42, "body": marker + "\n## old content"},
+            {"id": 43, "body": "some other comment"},
+        ]
+        mock_req.return_value = {"id": 42}
+
+        result = review.upsert_pr_comment(marker, "new body")
+
+        self.assertTrue(result)
+        mock_req.assert_called_once_with(
+            "PATCH",
+            "repos/owner/repo/issues/comments/42",
+            {"body": "new body"},
+        )
+
+    @patch("review.forgejo_request")
+    @patch("review.list_pr_comments")
+    def test_ignores_different_review_type_marker(self, mock_list, mock_req):
+        # Security review comment exists, but we're upserting the code review
+        mock_list.return_value = [
+            {"id": 99, "body": "<!-- groundhog:review:security -->\n## Security"},
+        ]
+        mock_req.return_value = {"id": 100}
+
+        review.upsert_pr_comment("<!-- groundhog:review:code -->", "body")
+
+        # Must POST (not PATCH) since no code-review comment exists
+        self.assertEqual(mock_req.call_args[0][0], "POST")
+
+    @patch("review.forgejo_request")
+    @patch("review.list_pr_comments")
+    def test_returns_false_on_api_failure(self, mock_list, mock_req):
+        mock_list.return_value = []
+        mock_req.return_value = None
+
+        result = review.upsert_pr_comment("<!-- groundhog:review:code -->", "body")
+
+        self.assertFalse(result)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

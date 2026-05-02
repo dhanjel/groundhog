@@ -1,0 +1,50 @@
+name: 'Groundhog AI Review'
+description: 'Multi-angle AI code review with inline PR comments (code, security, usability)'
+author: 'pixbit'
+
+inputs:
+  litellm-url:
+    description: 'LiteLLM API base URL (e.g. https://litellm.example.com)'
+    required: true
+  litellm-token:
+    description: 'LiteLLM API token'
+    required: true
+  gitea-token:
+    description: 'Forgejo API token — pass secrets.GITHUB_TOKEN'
+    required: true
+  model:
+    description: 'LLM model identifier passed to LiteLLM'
+    required: false
+    default: 'primary'
+  reviews:
+    description: 'Comma-separated review types to run: code, security, usability'
+    required: false
+    default: 'code,security,usability'
+  max-diff-bytes:
+    description: 'Maximum diff size in bytes sent to the LLM (larger diffs are truncated)'
+    required: false
+    default: '60000'
+
+runs:
+  using: composite
+  steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Run AI Review
+      shell: bash
+      env:
+        LITELLM_URL: ${{ inputs.litellm-url }}
+        LITELLM_TOKEN: ${{ inputs.litellm-token }}
+        GITEA_TOKEN: ${{ inputs.gitea-token }}
+        MODEL: ${{ inputs.model }}
+        REVIEWS: ${{ inputs.reviews }}
+        MAX_DIFF_BYTES: ${{ inputs.max-diff-bytes }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        BASE_REF: ${{ github.base_ref }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        SERVER_URL: ${{ github.server_url }}
+      run: python3 ${{ github.action_path }}/review.py
