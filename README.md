@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="logo.png" width="150" alt="groundhog logo">
+  <img src="logo.png" width="250" alt="groundhog logo">
 </p>
 
 # groundhog
