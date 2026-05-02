@@ -8,7 +8,10 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
-import yaml
+try:
+    import yaml
+except ImportError:
+    yaml = None  # type: ignore
 from typing import Dict, List, Optional, Set, Union
 
 # ---------------------------------------------------------------------------
@@ -134,44 +137,52 @@ REVIEW_CONFIGS = {
 }
 
 def load_project_config() -> None:
-    """Load project-specific configuration from .groundhog.yaml if it exists."""
+    """Load project-specific configuration from .groundhog.yaml or .groundhog.json."""
     global MODEL, REVIEWS, MAX_DIFF_BYTES, REVIEW_CONFIGS
     
-    config_path = ".groundhog.yaml"
-    if not os.path.exists(config_path):
+    cfg = None
+    if os.path.exists(".groundhog.json"):
+        print("Loading configuration from .groundhog.json...")
+        try:
+            with open(".groundhog.json", "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+        except Exception as exc:
+            print(f"  Warning: Failed to load .groundhog.json: {exc}", file=sys.stderr)
+    elif os.path.exists(".groundhog.yaml"):
+        if yaml is None:
+            print("  Warning: .groundhog.yaml found but PyYAML is not installed. Skipping.", file=sys.stderr)
+        else:
+            print("Loading configuration from .groundhog.yaml...")
+            try:
+                with open(".groundhog.yaml", "r", encoding="utf-8") as f:
+                    cfg = yaml.safe_load(f)
+            except Exception as exc:
+                print(f"  Warning: Failed to load .groundhog.yaml: {exc}", file=sys.stderr)
+
+    if not cfg or not isinstance(cfg, dict):
         return
 
-    print(f"Loading configuration from {config_path}...")
-    try:
-        with open(config_path, "r", encoding="utf-8") as f:
-            cfg = yaml.safe_load(f)
-        if not cfg or not isinstance(cfg, dict):
-            return
+    MODEL = cfg.get("model", MODEL)
+    MAX_DIFF_BYTES = cfg.get("max_diff_bytes", MAX_DIFF_BYTES)
+    
+    if "reviews" in cfg:
+        raw_reviews = cfg["reviews"]
+        if isinstance(raw_reviews, str):
+            REVIEWS = [r.strip() for r in raw_reviews.split(",") if r.strip()]
+        elif isinstance(raw_reviews, list):
+            REVIEWS = [str(r).strip() for r in raw_reviews if str(r).strip()]
 
-        MODEL = cfg.get("model", MODEL)
-        MAX_DIFF_BYTES = cfg.get("max_diff_bytes", MAX_DIFF_BYTES)
-        
-        if "reviews" in cfg:
-            raw_reviews = cfg["reviews"]
-            if isinstance(raw_reviews, str):
-                REVIEWS = [r.strip() for r in raw_reviews.split(",") if r.strip()]
-            elif isinstance(raw_reviews, list):
-                REVIEWS = [str(r).strip() for r in raw_reviews if str(r).strip()]
+    # Merge extra instructions into all system prompts
+    extra = cfg.get("extra_instructions")
+    if extra:
+        print(f"  Applying extra instructions to all review prompts")
+        for rtype in REVIEW_CONFIGS:
+            REVIEW_CONFIGS[rtype]["system_prompt"] += f"\n\nExtra instructions for this project:\n{extra}"
 
-        # Merge extra instructions into all system prompts
-        extra = cfg.get("extra_instructions")
-        if extra:
-            print(f"  Applying extra instructions to all review prompts")
-            for rtype in REVIEW_CONFIGS:
-                REVIEW_CONFIGS[rtype]["system_prompt"] += f"\n\nExtra instructions for this project:\n{extra}"
-
-        # Add or override review configurations
-        if "custom_reviews" in cfg and isinstance(cfg["custom_reviews"], dict):
-            print(f"  Loading {len(cfg['custom_reviews'])} custom review types")
-            REVIEW_CONFIGS.update(cfg["custom_reviews"])
-
-    except Exception as exc:
-        print(f"  Warning: Failed to load {config_path}: {exc}", file=sys.stderr)
+    # Add or override review configurations
+    if "custom_reviews" in cfg and isinstance(cfg["custom_reviews"], dict):
+        print(f"  Loading {len(cfg['custom_reviews'])} custom review types")
+        REVIEW_CONFIGS.update(cfg["custom_reviews"])
 
 
 # ---------------------------------------------------------------------------

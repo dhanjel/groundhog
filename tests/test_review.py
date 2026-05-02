@@ -420,7 +420,7 @@ class TestLoadProjectConfig(unittest.TestCase):
     @patch("os.path.exists")
     @patch("builtins.open", new_callable=unittest.mock.mock_open, read_data="model: 'gpt-4'\nmax_diff_bytes: 123")
     def test_overrides_basic_settings(self, mock_open, mock_exists):
-        mock_exists.return_value = True
+        mock_exists.side_effect = lambda p: p == ".groundhog.yaml"
         review.load_project_config()
         self.assertEqual(review.MODEL, "gpt-4")
         self.assertEqual(review.MAX_DIFF_BYTES, 123)
@@ -428,7 +428,7 @@ class TestLoadProjectConfig(unittest.TestCase):
     @patch("os.path.exists")
     @patch("builtins.open", new_callable=unittest.mock.mock_open, read_data="extra_instructions: 'Be nice'")
     def test_applies_extra_instructions(self, mock_open, mock_exists):
-        mock_exists.return_value = True
+        mock_exists.side_effect = lambda p: p == ".groundhog.yaml"
         # Ensure 'code' config exists
         review.REVIEW_CONFIGS["code"] = {"system_prompt": "Prompt"}
         review.load_project_config()
@@ -437,10 +437,25 @@ class TestLoadProjectConfig(unittest.TestCase):
     @patch("os.path.exists")
     @patch("builtins.open", new_callable=unittest.mock.mock_open, read_data="custom_reviews:\n  new:\n    label: 'L'\n    emoji: 'E'\n    system_prompt: 'P'")
     def test_adds_custom_reviews(self, mock_open, mock_exists):
-        mock_exists.return_value = True
+        mock_exists.side_effect = lambda p: p == ".groundhog.yaml"
         review.load_project_config()
         self.assertIn("new", review.REVIEW_CONFIGS)
         self.assertEqual(review.REVIEW_CONFIGS["new"]["label"], "L")
+
+    @patch("os.path.exists")
+    @patch("builtins.open", new_callable=unittest.mock.mock_open, read_data='{"model": "gpt-json"}')
+    def test_overrides_via_json(self, mock_open, mock_exists):
+        mock_exists.side_effect = lambda p: p == ".groundhog.json"
+        review.load_project_config()
+        self.assertEqual(review.MODEL, "gpt-json")
+
+    @patch("os.path.exists")
+    @patch("builtins.open", new_callable=unittest.mock.mock_open, read_data="model: 'gpt-yaml'")
+    def test_skips_yaml_if_no_lib(self, mock_open, mock_exists):
+        mock_exists.side_effect = lambda p: p == ".groundhog.yaml"
+        with patch("review.yaml", None):
+            review.load_project_config()
+            self.assertNotEqual(review.MODEL, "gpt-yaml")
 
 
 # ---------------------------------------------------------------------------
