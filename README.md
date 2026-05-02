@@ -88,7 +88,25 @@ custom_reviews:
     label: "Performance Review"
     emoji: "⚡"
     system_prompt: "You are a performance engineer..."
+
+# Use simpler prompts for local models (e.g. Llama 3 8B)
+lite_mode: true
 ```
+
+### Local-First Models (Ollama, vLLM, etc.)
+
+Groundhog is designed to work perfectly with locally hosted models via [LiteLLM](https://docs.litellm.ai/).
+
+1. **Start your local provider** (e.g., `ollama serve`).
+2. **Run LiteLLM proxy** to provide an OpenAI-compatible API:
+   ```bash
+   pip install litellm
+   litellm --model ollama/llama3
+   ```
+3. **Configure Groundhog**:
+   - `LITELLM_URL`: Your LiteLLM proxy URL (e.g., `http://localhost:4000`).
+   - `LITE_MODE`: Set to `true` in your `.groundhog.yaml` or environment to use optimized, shorter prompts for smaller models.
+   - Groundhog includes built-in **retry logic** with backoff to handle local model wake-up delays.
 
 ### Inputs
 
