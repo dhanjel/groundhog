@@ -24,10 +24,18 @@ inputs:
     description: 'Maximum diff size in bytes sent to the LLM (larger diffs are truncated)'
     required: false
     default: '60000'
+  delay-seconds:
+    description: 'Seconds to sleep before starting the review. Combined with concurrency cancel-in-progress, this collapses rapid-fire pushes into a single review run.'
+    required: false
+    default: '0'
 
 runs:
   using: composite
   steps:
+    - name: Review delay (debounce)
+      if: ${{ inputs.delay-seconds != '0' }}
+      run: sleep ${{ inputs.delay-seconds }}
+
     - name: Checkout
       uses: actions/checkout@v4
       with:

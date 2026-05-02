@@ -115,6 +115,31 @@ Groundhog is designed to work perfectly with locally hosted models via [LiteLLM]
 | `model` | `primary` | LiteLLM model identifier |
 | `reviews` | `code,security,usability` | Comma-separated list of review types to run |
 | `max-diff-bytes` | `60000` | Diff size cap before truncation |
+| `delay-seconds` | `0` | Seconds to sleep before starting the review. Use with `concurrency: cancel-in-progress` to collapse rapid-fire pushes into a single review run. |
+
+### Debounce / concurrency pattern
+
+When developers push several commits in quick succession each push triggers a new review run. To avoid noisy, redundant reviews add a `concurrency` block to your workflow and set `delay-seconds` on the action:
+
+```yaml
+# Debounce: cancels in-progress reviews when new commits are pushed.
+# Combined with delay-seconds, rapid-fire commits collapse into one review.
+concurrency:
+  group: groundhog-review-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  ai-review:
+    steps:
+      - uses: https://git.pixbit.se/pixbit/groundhog@main
+        with:
+          litellm-url: ${{ vars.LITELLM_URL }}
+          litellm-token: ${{ secrets.LITELLM_TOKEN }}
+          gitea-token: ${{ secrets.GITHUB_TOKEN }}
+          delay-seconds: '30'
+```
+
+How it works: when a new push arrives the runner cancels the previous (still-waiting) job immediately. The new job then sleeps for `delay-seconds` before doing anything. If yet another push arrives during that window the cycle repeats, so only the final push in a burst actually runs the review.
 
 ## Replacing existing per-repo workflows
 

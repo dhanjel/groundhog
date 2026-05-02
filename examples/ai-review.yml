@@ -11,6 +11,12 @@ on:
   issue_comment:
     types: [created]
 
+# Debounce: cancels in-progress reviews when new commits are pushed.
+# Combined with delay-seconds, rapid-fire commits collapse into one review.
+concurrency:
+  group: groundhog-review-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
 jobs:
   ai-review:
     runs-on: ubuntu-latest
@@ -24,6 +30,7 @@ jobs:
           litellm-url: ${{ vars.LITELLM_URL }}
           litellm-token: ${{ secrets.LITELLM_TOKEN }}
           gitea-token: ${{ secrets.GITHUB_TOKEN }}
+          delay-seconds: '30'
           # model: primary          # override LiteLLM model if needed
           # reviews: code,security  # omit usability review for this repo
           # max-diff-bytes: '40000' # tighten context window usage
