@@ -55,5 +55,6 @@ runs:
         BASE_REF: ${{ github.base_ref }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         COMMENT_BODY: ${{ github.event.comment.body }}
+        COMMENT_ID: ${{ github.event.comment.id }}
         SERVER_URL: ${{ github.server_url }}
       run: python3 ${{ github.action_path }}/review.py

@@ -36,6 +36,7 @@ MAX_DIFF_BYTES = int(os.environ.get("MAX_DIFF_BYTES", "60000"))
 BASE_REF = os.environ.get("BASE_REF")
 HEAD_SHA = os.environ.get("HEAD_SHA")
 COMMENT_BODY = os.environ.get("COMMENT_BODY")
+COMMENT_ID = os.environ.get("COMMENT_ID")  # ID of the comment that triggered this run
 
 IGNORE_PATTERNS: List[str] = []
 REVIEW_MODELS: Dict[str, str] = {}  # per-review-type model overrides
@@ -251,18 +252,26 @@ def load_project_config() -> None:
 # ---------------------------------------------------------------------------
 
 def parse_command(body: str) -> Optional[Dict[str, str]]:
-    """Parse a slash command from a comment body. Returns {cmd, args} or None."""
+    """Parse a slash command or @groundhog mention from a comment body.
+
+    Returns {cmd, args} or None.
+    Slash commands (/review, /ask, /test, etc.) take precedence over @-mentions.
+    An @groundhog mention with no slash command maps to cmd="reply".
+    """
     if not body:
         return None
-    
-    # Match /command at the start of a line
+
+    # Slash command at the start of a line takes priority
     m = re.search(r"^\s*/(\w+)\s*(.*)", body, re.MULTILINE)
-    if not m:
-        return None
-    
-    cmd = m.group(1).lower()
-    args = m.group(2).strip()
-    return {"cmd": cmd, "args": args}
+    if m:
+        return {"cmd": m.group(1).lower(), "args": m.group(2).strip()}
+
+    # @groundhog mention — treat as a conversational reply
+    m = re.search(r"@groundhog\s+(.*)", body, re.IGNORECASE | re.DOTALL)
+    if m:
+        return {"cmd": "reply", "args": m.group(1).strip()}
+
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1100,6 +1109,66 @@ def run_ask(question: str, diff: str, files: List[str]) -> None:
         print("  Posted answer as a comment.")
 
 
+def get_review_comment(comment_id: str) -> Optional[dict]:
+    """Fetch a single PR review comment by ID."""
+    return forgejo_request("GET", f"repos/{REPO}/pulls/comments/{comment_id}")
+
+
+def reply_to_review_comment(comment_id: str, body: str) -> bool:
+    """Post a reply to an inline PR review comment thread."""
+    result = forgejo_request(
+        "POST",
+        f"repos/{REPO}/pulls/comments/{comment_id}/replies",
+        {"body": body},
+    )
+    return result is not None
+
+
+def run_reply(question: str, diff: str, files: List[str]) -> None:
+    """Answer an @groundhog mention, optionally threaded to the parent review comment."""
+    if not question:
+        print("  No question in @groundhog mention.")
+        return
+
+    # Gather the parent comment for context if available
+    parent_context = ""
+    if COMMENT_ID:
+        parent = get_review_comment(COMMENT_ID)
+        if parent:
+            path = parent.get("path", "")
+            line = parent.get("line", "")
+            parent_body = parent.get("body", "")
+            if path:
+                parent_context = f"This question is in reply to a review comment on `{path}` line {line}:\n\n> {parent_body}\n\n"
+
+    context = gather_context(files, MAX_DIFF_BYTES // 2, diff_text=diff)
+
+    system_prompt = (
+        "You are a helpful code reviewer assistant answering a follow-up question "
+        "about a pull request. Be concise and focus on the specific question asked."
+    )
+    user_message = (
+        f"{parent_context}"
+        f"Question: {question}\n\n"
+        f"PR DIFF:\n\n```diff\n{diff[:MAX_DIFF_BYTES // 2]}\n```"
+    )
+    if context:
+        user_message = f"{parent_context}Question: {question}\n\nFILE CONTEXT:\n\n{context}\n\nPR DIFF:\n\n```diff\n{diff[:MAX_DIFF_BYTES // 2]}\n```"
+
+    print(f"\nAnswering @groundhog mention: {question[:80]}...")
+    answer = call_llm(system_prompt, user_message, max_tokens=1000)
+    if not answer:
+        return
+
+    # Reply inline if we have a comment ID, otherwise post as PR comment
+    replied = False
+    if COMMENT_ID:
+        replied = reply_to_review_comment(COMMENT_ID, answer)
+    if not replied:
+        forgejo_request("POST", f"repos/{REPO}/issues/{PR_NUMBER}/comments", {"body": answer})
+    print("  Posted reply.")
+
+
 def run_test(focus: str, diff: str, files: List[str]) -> None:
     """Generate test cases for the changed code and post as a PR comment."""
     context = gather_context(files, MAX_DIFF_BYTES)
@@ -1219,6 +1288,8 @@ def main() -> None:
             run_reviews(["improve"], diff, valid_lines)
         elif cmd == "test":
             run_test(cmd_info["args"], diff, changed_files)
+        elif cmd == "reply":
+            run_reply(cmd_info["args"], diff, changed_files)
         else:
             print(f"Unknown command: /{cmd}")
     else:
