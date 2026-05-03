@@ -1149,5 +1149,47 @@ class TestDraftPRSupport(unittest.TestCase):
         self.assertIn("security", review.DRAFT_REVIEWS)
 
 
+class TestRunTest(unittest.TestCase):
+    def test_posts_test_suggestions(self):
+        diff = "diff --git a/main.go b/main.go\n+++ b/main.go\n+func Add(a, b int) int { return a + b }\n"
+        with patch.object(review, "call_llm", return_value="```go\nfunc TestAdd(t *testing.T) {}\n```"), \
+             patch.object(review, "gather_context", return_value=""), \
+             patch.object(review, "upsert_pr_comment") as mock_upsert:
+            review.run_test("", diff, ["main.go"])
+            mock_upsert.assert_called_once()
+            body = mock_upsert.call_args[0][1]
+            self.assertIn("<!-- groundhog:test-suggestions -->", body)
+            self.assertIn("Test Suggestions", body)
+
+    def test_includes_focus_when_provided(self):
+        diff = "diff --git a/main.go b/main.go\n+++ b/main.go\n+func Foo() {}\n"
+        with patch.object(review, "call_llm", return_value="some tests") as mock_llm, \
+             patch.object(review, "gather_context", return_value=""), \
+             patch.object(review, "upsert_pr_comment"):
+            review.run_test("error handling", diff, ["main.go"])
+            user_msg = mock_llm.call_args[0][1]
+            self.assertIn("error handling", user_msg)
+
+    def test_skips_on_llm_failure(self):
+        diff = "diff --git a/main.go b/main.go\n+++ b/main.go\n+func Bar() {}\n"
+        with patch.object(review, "call_llm", return_value=None), \
+             patch.object(review, "gather_context", return_value=""), \
+             patch.object(review, "upsert_pr_comment") as mock_upsert:
+            review.run_test("", diff, ["main.go"])
+            mock_upsert.assert_not_called()
+
+    def test_parse_command_recognizes_test(self):
+        result = review.parse_command("/test error handling")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["cmd"], "test")
+        self.assertEqual(result["args"], "error handling")
+
+    def test_parse_command_test_no_args(self):
+        result = review.parse_command("/test")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["cmd"], "test")
+        self.assertEqual(result["args"], "")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -996,9 +996,9 @@ def run_ask(question: str, diff: str, files: List[str]) -> None:
     if not question:
         print("  No question provided for /ask")
         return
-    
+
     context = gather_context(files, MAX_DIFF_BYTES)
-    
+
     prompt = "You are a senior developer answering a question about a pull request."
     user_message = (
         f"User question: {question}\n\n"
@@ -1019,6 +1019,40 @@ def run_ask(question: str, diff: str, files: List[str]) -> None:
     if answer:
         forgejo_request("POST", f"repos/{REPO}/issues/{PR_NUMBER}/comments", {"body": answer})
         print("  Posted answer as a comment.")
+
+
+def run_test(focus: str, diff: str, files: List[str]) -> None:
+    """Generate test cases for the changed code and post as a PR comment."""
+    context = gather_context(files, MAX_DIFF_BYTES)
+
+    system_prompt = (
+        "You are a senior developer specializing in test-driven development. "
+        "Given a PR diff, generate concrete, runnable test cases for the changed code. "
+        "Use the actual testing framework already present in the codebase. "
+        "Focus on edge cases, error paths, and any new behaviour introduced by the diff. "
+        "Format your response as markdown with a brief explanation followed by fenced code blocks."
+    )
+
+    focus_line = f"Focus on: {focus}\n\n" if focus else ""
+    user_message = (
+        f"{focus_line}"
+        f"FULL FILE CONTEXT:\n\n{context}\n\n"
+        f"PR DIFF:\n\n```diff\n{diff}\n```"
+    )
+    if len(user_message.encode()) > MAX_DIFF_BYTES + 20000:
+        diff_trunc = diff.encode()[:MAX_DIFF_BYTES].decode(errors="replace")
+        user_message = (
+            f"{focus_line}"
+            f"FULL FILE CONTEXT:\n\n{context}\n\n"
+            f"PR DIFF (TRUNCATED):\n\n```diff\n{diff_trunc}\n```"
+        )
+
+    print("\nGenerating test cases...")
+    result = call_llm(system_prompt, user_message, max_tokens=3000)
+    if result:
+        body = f"<!-- groundhog:test-suggestions -->\n### 🧪 Test Suggestions\n\n{result}"
+        upsert_pr_comment("<!-- groundhog:test-suggestions -->", body)
+        print("  Posted test suggestions.")
 
 
 # ---------------------------------------------------------------------------
@@ -1092,6 +1126,8 @@ def main() -> None:
             run_ask(cmd_info["args"], diff, changed_files)
         elif cmd == "improve":
             run_reviews(["improve"], diff, valid_lines)
+        elif cmd == "test":
+            run_test(cmd_info["args"], diff, changed_files)
         else:
             print(f"Unknown command: /{cmd}")
     else:
