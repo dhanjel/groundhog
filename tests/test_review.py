@@ -1242,5 +1242,45 @@ class TestGatherContextWithSymbols(unittest.TestCase):
             self.assertEqual(result.count("File: main.go"), 1)
 
 
+class TestGetLastReviewedSha(unittest.TestCase):
+    def test_returns_sha_from_walkthrough_comment(self):
+        comments = [{"body": "<!-- groundhog:walkthrough -->\n<!-- groundhog:head-sha:abc1234567890abc -->"}]
+        with patch.object(review, "list_pr_comments", return_value=comments):
+            sha = review.get_last_reviewed_sha()
+        self.assertEqual(sha, "abc1234567890abc")
+
+    def test_returns_none_when_no_walkthrough_comment(self):
+        comments = [{"body": "some other comment"}]
+        with patch.object(review, "list_pr_comments", return_value=comments):
+            sha = review.get_last_reviewed_sha()
+        self.assertIsNone(sha)
+
+    def test_returns_none_when_walkthrough_has_no_sha(self):
+        comments = [{"body": "<!-- groundhog:walkthrough -->\n## PR Walkthrough"}]
+        with patch.object(review, "list_pr_comments", return_value=comments):
+            sha = review.get_last_reviewed_sha()
+        self.assertIsNone(sha)
+
+    def test_returns_none_on_empty_comments(self):
+        with patch.object(review, "list_pr_comments", return_value=[]):
+            sha = review.get_last_reviewed_sha()
+        self.assertIsNone(sha)
+
+
+class TestRunWalkthroughShaEmbedding(unittest.TestCase):
+    def setUp(self):
+        review.HEAD_SHA = "deadbeef12345678"
+
+    def test_walkthrough_embeds_head_sha(self):
+        def fake_llm(*args, **kwargs):
+            return json.dumps({"summary": "test", "files": [], "risks": []})
+
+        with patch.object(review, "call_llm", side_effect=fake_llm), \
+             patch.object(review, "upsert_pr_comment") as mock_upsert:
+            review.run_walkthrough("diff text", [])
+            body = mock_upsert.call_args[0][1]
+            self.assertIn("<!-- groundhog:head-sha:deadbeef12345678 -->", body)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
