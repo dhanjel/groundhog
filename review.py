@@ -39,6 +39,7 @@ COMMENT_BODY = os.environ.get("COMMENT_BODY")
 
 IGNORE_PATTERNS: List[str] = []
 REVIEW_MODELS: Dict[str, str] = {}  # per-review-type model overrides
+DRAFT_REVIEWS: List[str] = []  # review types to run on draft PRs; empty = skip drafts
 
 DEFAULT_IGNORE_PATTERNS: List[str] = [
     "*.pb.go", "*.generated.go",
@@ -176,7 +177,7 @@ REVIEW_CONFIGS = {
 
 def load_project_config() -> None:
     """Load project-specific configuration from .groundhog.yaml or .groundhog.json."""
-    global MODEL, REVIEWS, MAX_DIFF_BYTES, REVIEW_CONFIGS, LITE_MODE, IGNORE_PATTERNS, REVIEW_MODELS
+    global MODEL, REVIEWS, MAX_DIFF_BYTES, REVIEW_CONFIGS, LITE_MODE, IGNORE_PATTERNS, REVIEW_MODELS, DRAFT_REVIEWS
     
     cfg = None
     if os.path.exists(".groundhog.json"):
@@ -236,6 +237,13 @@ def load_project_config() -> None:
         raw = cfg["ignore_patterns"]
         if isinstance(raw, list):
             IGNORE_PATTERNS.extend(str(p) for p in raw)
+
+    if "draft_reviews" in cfg:
+        raw = cfg["draft_reviews"]
+        if isinstance(raw, list):
+            DRAFT_REVIEWS.extend(str(r) for r in raw)
+        elif isinstance(raw, str):
+            DRAFT_REVIEWS.extend(r.strip() for r in raw.split(",") if r.strip())
 
 
 # ---------------------------------------------------------------------------
@@ -892,6 +900,64 @@ def run_reviews(review_types: List[str], diff: str, valid_lines: Dict[str, Set[i
         upsert_pr_comment(marker, overview)
 
 
+def run_walkthrough(diff: str, changed_files: List[str], is_draft: bool = False) -> None:
+    """Post/update a high-level PR walkthrough comment with summary, file table, and focus areas."""
+    marker = "<!-- groundhog:walkthrough -->"
+    sha_short = HEAD_SHA[:8] if HEAD_SHA else "unknown"
+
+    prompt = (
+        "You are a technical writer summarizing a pull request for a code reviewer. "
+        "Return ONLY valid JSON — no markdown fences, no text outside JSON. "
+        'Use this structure: {"summary": "<one paragraph plain-language summary>", '
+        '"files": [{"path": "<file>", "description": "<one line what changed>"}], '
+        '"risks": ["<risk 1>", "<risk 2>"]}\n\n'
+        "Rules:\n"
+        "- summary: one paragraph, plain language — what this PR does and why\n"
+        "- files: every changed file with a one-line description of the change\n"
+        "- risks: up to 5 areas a reviewer should focus on (potential bugs, breaking changes, security concerns)\n"
+        "- Keep everything concise."
+    )
+    user_message = f"PR DIFF:\n\n```diff\n{diff[:MAX_DIFF_BYTES]}\n```"
+
+    print("\nGenerating PR walkthrough...")
+    content = call_llm(prompt, user_message, max_tokens=1500)
+    parsed = parse_llm_json(content)
+    if not parsed:
+        print("  Failed to generate walkthrough.", file=sys.stderr)
+        return
+
+    summary = parsed.get("summary", "").strip()
+    files = parsed.get("files", [])
+    risks = parsed.get("risks", [])
+
+    draft_banner = "\n> 🚧 **Draft PR** — preliminary walkthrough. Full review runs when marked ready.\n" if is_draft else ""
+
+    lines = [
+        marker,
+        "## 🦔 PR Walkthrough",
+        "",
+        f"> Reviewed commit `{sha_short}`",
+        draft_banner,
+        summary,
+        "",
+    ]
+
+    if files:
+        lines += ["### Changed Files", "", "| File | Summary |", "|------|---------|"]
+        for f in files:
+            lines.append(f"| `{f.get('path', '')}` | {f.get('description', '')} |")
+        lines.append("")
+
+    if risks:
+        lines += ["### Review Focus Areas", ""]
+        for r in risks:
+            lines.append(f"- {r}")
+        lines.append("")
+
+    upsert_pr_comment(marker, "\n".join(lines))
+    print("  Posted/updated PR walkthrough comment.")
+
+
 def run_describe(diff: str, force: bool = False) -> None:
     # 1. Fetch current PR info to check the body
     pr_info = get_pr_info(REPO, PR_NUMBER)
@@ -972,8 +1038,9 @@ def main() -> None:
             return
         print(f"Executing command: /{cmd_info['cmd']}")
 
-    # 2. Ensure we have BASE_REF and HEAD_SHA
+    # 2. Ensure we have BASE_REF, HEAD_SHA, and draft status
     global BASE_REF, HEAD_SHA
+    is_draft = False
     if not BASE_REF or not HEAD_SHA:
         print(f"Fetching PR #{PR_NUMBER} info from API...")
         pr_info = get_pr_info(REPO, PR_NUMBER)
@@ -982,6 +1049,12 @@ def main() -> None:
             sys.exit(1)
         BASE_REF = BASE_REF or pr_info["base"]["ref"]
         HEAD_SHA = HEAD_SHA or pr_info["head"]["sha"]
+        is_draft = pr_info.get("draft", False)
+
+    # Skip draft PRs unless draft_reviews is configured
+    if is_draft and not DRAFT_REVIEWS and not cmd_info:
+        print("Draft PR — skipping review (set draft_reviews in .groundhog.json to enable).")
+        return
 
     # 3. Get diff
     print(f"Fetching PR diff (origin/{BASE_REF}...{HEAD_SHA})...")
@@ -1026,9 +1099,11 @@ def main() -> None:
         post_commit_status("pending", "Review in progress…")
         apply_pr_labels(diff, changed_files)
         try:
+            run_walkthrough(diff, changed_files, is_draft=is_draft)
             run_describe(diff)
             check_dependency_vulnerabilities(diff, changed_files)
-            run_reviews(REVIEWS, diff, valid_lines)
+            reviews_to_run = DRAFT_REVIEWS if is_draft else REVIEWS
+            run_reviews(reviews_to_run, diff, valid_lines)
             post_commit_status("success", "Review complete")
         except Exception as exc:
             print(f"Review failed: {exc}", file=sys.stderr)
