@@ -1082,5 +1082,72 @@ class TestCheckDependencyVulnerabilities(unittest.TestCase):
             self.assertIn("No known vulnerabilities", body)
 
 
+class TestRunWalkthrough(unittest.TestCase):
+    def setUp(self):
+        review.HEAD_SHA = "abcdef1234567890"
+
+    def _fake_llm(self, *args, **kwargs):
+        return json.dumps({
+            "summary": "This PR adds a new feature.",
+            "files": [{"path": "main.go", "description": "Adds main logic"}],
+            "risks": ["Potential nil pointer", "Missing tests"],
+        })
+
+    def test_walkthrough_posts_comment(self):
+        with patch.object(review, "call_llm", side_effect=self._fake_llm), \
+             patch.object(review, "parse_llm_json", wraps=review.parse_llm_json), \
+             patch.object(review, "upsert_pr_comment") as mock_upsert:
+            review.run_walkthrough("diff text", ["main.go"])
+            mock_upsert.assert_called_once()
+            body = mock_upsert.call_args[0][1]
+            self.assertIn("<!-- groundhog:walkthrough -->", body)
+            self.assertIn("PR Walkthrough", body)
+            self.assertIn("main.go", body)
+            self.assertIn("Potential nil pointer", body)
+
+    def test_walkthrough_includes_draft_banner(self):
+        with patch.object(review, "call_llm", side_effect=self._fake_llm), \
+             patch.object(review, "upsert_pr_comment") as mock_upsert:
+            review.run_walkthrough("diff text", ["main.go"], is_draft=True)
+            body = mock_upsert.call_args[0][1]
+            self.assertIn("Draft PR", body)
+
+    def test_walkthrough_no_draft_banner_when_not_draft(self):
+        with patch.object(review, "call_llm", side_effect=self._fake_llm), \
+             patch.object(review, "upsert_pr_comment") as mock_upsert:
+            review.run_walkthrough("diff text", ["main.go"], is_draft=False)
+            body = mock_upsert.call_args[0][1]
+            self.assertNotIn("Draft PR", body)
+
+    def test_walkthrough_skips_on_llm_failure(self):
+        with patch.object(review, "call_llm", return_value=None), \
+             patch.object(review, "upsert_pr_comment") as mock_upsert:
+            review.run_walkthrough("diff text", ["main.go"])
+            mock_upsert.assert_not_called()
+
+
+class TestDraftPRSupport(unittest.TestCase):
+    def setUp(self):
+        review.DRAFT_REVIEWS.clear()
+
+    def tearDown(self):
+        review.DRAFT_REVIEWS.clear()
+
+    def test_draft_reviews_loaded_from_config(self):
+        cfg = {"draft_reviews": ["code"]}
+        with patch("builtins.open", unittest.mock.mock_open(read_data=json.dumps(cfg))):
+            with patch("os.path.exists", return_value=True):
+                review.load_project_config()
+        self.assertIn("code", review.DRAFT_REVIEWS)
+
+    def test_draft_reviews_csv_string(self):
+        cfg = {"draft_reviews": "code,security"}
+        with patch("builtins.open", unittest.mock.mock_open(read_data=json.dumps(cfg))):
+            with patch("os.path.exists", return_value=True):
+                review.load_project_config()
+        self.assertIn("code", review.DRAFT_REVIEWS)
+        self.assertIn("security", review.DRAFT_REVIEWS)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
