@@ -48,6 +48,16 @@ DEFAULT_IGNORE_PATTERNS: List[str] = [
     "poetry.lock", "Pipfile.lock", "*.lock",
 ]
 
+DEP_FILE_ECOSYSTEMS = {
+    "go.mod": "Go",
+    "package.json": "npm",
+    "requirements.txt": "PyPI",
+    "Cargo.toml": "crates.io",
+    "pyproject.toml": "PyPI",
+    "Gemfile": "RubyGems",
+    "composer.json": "Packagist",
+}
+
 
 def is_ignored(path: str) -> bool:
     """Return True if path matches any default or project-level ignore pattern."""
@@ -700,6 +710,118 @@ def format_overview_comment(review_type: str, summary: str, inline: list, severi
     return "\n".join(lines)
 
 # ---------------------------------------------------------------------------
+# Dependency vulnerability check (OSV API)
+# ---------------------------------------------------------------------------
+
+def query_osv(package_name: str, ecosystem: str) -> List[dict]:
+    """Query the free OSV API for known vulnerabilities in a package."""
+    payload = json.dumps({"package": {"name": package_name, "ecosystem": ecosystem}}).encode()
+    req = urllib.request.Request(
+        "https://api.osv.dev/v1/query",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read())
+            return data.get("vulns", [])
+    except Exception as exc:
+        print(f"  OSV query failed for {package_name}: {exc}", file=sys.stderr)
+        return []
+
+
+def extract_added_packages(diff_text: str, dep_file: str, ecosystem: str) -> List[str]:
+    """Extract newly added package names from a dependency file diff hunk."""
+    packages: List[str] = []
+    in_file = False
+    for line in diff_text.splitlines():
+        if line.startswith("+++ b/") and (line.endswith(dep_file) or f"/{dep_file}" in line):
+            in_file = True
+            continue
+        if line.startswith("diff --git") and in_file:
+            break
+        if not in_file or not line.startswith("+") or line.startswith("+++"):
+            continue
+        added = line[1:].strip()
+        pkg: Optional[str] = None
+        if ecosystem == "Go":
+            m = re.match(r'^\s*(\S+)\s+v[\d.]+', added)
+            if m and not added.startswith("//") and "require " not in added:
+                pkg = m.group(1)
+            else:
+                m = re.match(r'^require\s+(\S+)\s+v', added)
+                if m:
+                    pkg = m.group(1)
+        elif ecosystem == "npm":
+            m = re.match(r'^\s*"([^@"][^"]+)":\s*"', added)
+            if m:
+                pkg = m.group(1)
+        elif ecosystem in ("PyPI", "crates.io", "RubyGems"):
+            m = re.match(r'^([A-Za-z0-9_.\-]+)[>=<!~ ]', added)
+            if m:
+                pkg = m.group(1)
+        if pkg and pkg not in packages:
+            packages.append(pkg)
+    return packages[:20]  # cap to avoid hammering OSV
+
+
+def check_dependency_vulnerabilities(diff: str, changed_files: List[str]) -> None:
+    """Check newly added dependencies against the OSV vulnerability database."""
+    dep_files = {
+        f: DEP_FILE_ECOSYSTEMS[os.path.basename(f)]
+        for f in changed_files
+        if os.path.basename(f) in DEP_FILE_ECOSYSTEMS
+    }
+    if not dep_files:
+        return
+
+    print(f"\nChecking dependency files for vulnerabilities: {', '.join(dep_files)}")
+    findings: List[str] = []
+
+    for dep_file, ecosystem in dep_files.items():
+        packages = extract_added_packages(diff, os.path.basename(dep_file), ecosystem)
+        if not packages:
+            continue
+        print(f"  Checking {len(packages)} added package(s) from {os.path.basename(dep_file)}...")
+        for pkg in packages:
+            vulns = query_osv(pkg, ecosystem)
+            if vulns:
+                ids = ", ".join(v.get("id", "?") for v in vulns[:3])
+                findings.append(f"| `{pkg}` | {ecosystem} | ⚠️ {ids} |")
+            time.sleep(0.1)  # be polite to the free API
+
+    marker = "<!-- groundhog:deps -->"
+    sha_short = HEAD_SHA[:8] if HEAD_SHA else "unknown"
+    if findings:
+        body_lines = [
+            marker,
+            "## 🔒 Dependency Vulnerability Report",
+            "",
+            f"> Checked against the [OSV database](https://osv.dev) · commit `{sha_short}`",
+            "",
+            "| Package | Ecosystem | Known CVEs |",
+            "|---------|-----------|------------|",
+        ] + findings + [
+            "",
+            "> ⚠️ Review the linked advisories before merging. Run `govulncheck`, `npm audit`, or `pip-audit` for full analysis.",
+        ]
+        print(f"  ⚠️  Found {len(findings)} package(s) with known vulnerabilities!")
+    else:
+        body_lines = [
+            marker,
+            "## 🔒 Dependency Vulnerability Report",
+            "",
+            f"> Checked against the [OSV database](https://osv.dev) · commit `{sha_short}`",
+            "",
+            "✅ No known vulnerabilities found in the added dependencies checked.",
+        ]
+        print("  ✅ No vulnerabilities found in checked packages.")
+
+    upsert_pr_comment(marker, "\n".join(body_lines))
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
@@ -905,6 +1027,7 @@ def main() -> None:
         apply_pr_labels(diff, changed_files)
         try:
             run_describe(diff)
+            check_dependency_vulnerabilities(diff, changed_files)
             run_reviews(REVIEWS, diff, valid_lines)
             post_commit_status("success", "Review complete")
         except Exception as exc:
