@@ -532,6 +532,21 @@ def call_llm(system_prompt: str, user_content: str, max_tokens: int = 2500, mode
     return None
 
 
+def _normalize_llm_strings(obj: object) -> object:
+    """Recursively replace literal \\n sequences with real newlines in parsed LLM output.
+
+    Some models double-escape newlines in JSON (\\n instead of \n), producing
+    strings with the two-character sequence backslash+n rather than a newline.
+    """
+    if isinstance(obj, str):
+        return obj.replace("\\n", "\n")
+    if isinstance(obj, dict):
+        return {k: _normalize_llm_strings(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_normalize_llm_strings(item) for item in obj]
+    return obj
+
+
 def parse_llm_json(content: Optional[str]) -> Optional[dict]:
     if content is None:
         return None
@@ -539,7 +554,8 @@ def parse_llm_json(content: Optional[str]) -> Optional[dict]:
     text = re.sub(r"^```(?:json)?\s*\n?", "", content.strip(), flags=re.MULTILINE)
     text = re.sub(r"\n?```$", "", text.strip(), flags=re.MULTILINE)
     try:
-        return json.loads(text.strip())
+        parsed = json.loads(text.strip())
+        return _normalize_llm_strings(parsed)
     except json.JSONDecodeError as exc:
         print(f"  JSON parse failed: {exc}\n  Content: {content[:500]}", file=sys.stderr)
     return None
