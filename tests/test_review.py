@@ -1191,5 +1191,56 @@ class TestRunTest(unittest.TestCase):
         self.assertEqual(result["args"], "")
 
 
+class TestExtractSymbolsFromDiff(unittest.TestCase):
+    def test_extracts_go_func_name(self):
+        diff = "+func HandleRequest(w http.ResponseWriter, r *http.Request) {\n"
+        syms = review.extract_symbols_from_diff(diff)
+        self.assertIn("HandleRequest", syms)
+
+    def test_extracts_python_class(self):
+        diff = "+class MyService:\n"
+        syms = review.extract_symbols_from_diff(diff)
+        self.assertIn("MyService", syms)
+
+    def test_ignores_context_lines(self):
+        diff = " func NotChanged() {}\n"
+        syms = review.extract_symbols_from_diff(diff)
+        self.assertNotIn("NotChanged", syms)
+
+    def test_filters_noise_words(self):
+        diff = "+func NewError() error {\n"
+        syms = review.extract_symbols_from_diff(diff)
+        self.assertNotIn("Error", syms)
+        self.assertNotIn("New", syms)
+
+    def test_empty_diff_returns_empty(self):
+        syms = review.extract_symbols_from_diff("")
+        self.assertEqual(syms, [])
+
+
+class TestGatherContextWithSymbols(unittest.TestCase):
+    def test_includes_codebase_symbols_when_diff_provided(self):
+        diff = "+func HandleFoo() {}\n"
+        with patch.object(review, "get_file_content", return_value=None), \
+             patch.object(review, "grep_symbol_context", return_value=["pkg/foo.go:10:func HandleFoo() {"]) as mock_grep:
+            result = review.gather_context([], 60000, diff_text=diff)
+            mock_grep.assert_called()
+            self.assertIn("Related definitions", result)
+
+    def test_no_symbol_context_when_no_diff(self):
+        with patch.object(review, "get_file_content", return_value=None), \
+             patch.object(review, "grep_symbol_context") as mock_grep:
+            review.gather_context([], 60000, diff_text="")
+            mock_grep.assert_not_called()
+
+    def test_skips_snippets_from_included_files(self):
+        diff = "+func HandleFoo() {}\n"
+        with patch.object(review, "get_file_content", return_value="content"), \
+             patch.object(review, "grep_symbol_context", return_value=["main.go:5:func HandleFoo() {"]):
+            result = review.gather_context(["main.go"], 60000, diff_text=diff)
+            # The snippet from main.go (already included) should not appear as a duplicate
+            self.assertEqual(result.count("File: main.go"), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
