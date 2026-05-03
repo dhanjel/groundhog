@@ -277,12 +277,33 @@ def get_pr_info(repo: str, pr_number: str) -> Optional[dict]:
 def get_diff(base: str, head: str) -> str:
     # Ensure we have the refs fetched
     subprocess.run(["git", "fetch", "origin", base, head], capture_output=True)
-    
+
     result = subprocess.run(
         ["git", "diff", f"origin/{base}...{head}"],
         capture_output=True, text=True, check=True,
     )
     return result.stdout
+
+
+def get_diff_incremental(base_sha: str, head_sha: str) -> str:
+    """Diff two SHAs directly — used for incremental reviews after a previous run."""
+    result = subprocess.run(
+        ["git", "diff", f"{base_sha}..{head_sha}"],
+        capture_output=True, text=True, check=True,
+    )
+    return result.stdout
+
+
+def get_last_reviewed_sha() -> Optional[str]:
+    """Extract the last-reviewed HEAD SHA from the walkthrough comment, if any."""
+    comments = list_pr_comments()
+    for comment in comments:
+        body = comment.get("body", "")
+        if "<!-- groundhog:walkthrough -->" in body:
+            m = re.search(r"<!-- groundhog:head-sha:([0-9a-f]+) -->", body)
+            if m:
+                return m.group(1)
+    return None
 
 
 def parse_diff(diff_text: str) -> Dict[str, Set[int]]:
@@ -988,8 +1009,10 @@ def run_walkthrough(diff: str, changed_files: List[str], is_draft: bool = False)
 
     draft_banner = "\n> 🚧 **Draft PR** — preliminary walkthrough. Full review runs when marked ready.\n" if is_draft else ""
 
+    sha_tag = f"<!-- groundhog:head-sha:{HEAD_SHA} -->" if HEAD_SHA else ""
     lines = [
         marker,
+        sha_tag,
         "## 🦔 PR Walkthrough",
         "",
         f"> Reviewed commit `{sha_short}`",
@@ -1146,13 +1169,25 @@ def main() -> None:
         print("Draft PR — skipping review (set draft_reviews in .groundhog.json to enable).")
         return
 
-    # 3. Get diff
-    print(f"Fetching PR diff (origin/{BASE_REF}...{HEAD_SHA})...")
-    try:
-        diff = get_diff(BASE_REF, HEAD_SHA)
-    except Exception as exc:
-        print(f"Failed to get diff: {exc}", file=sys.stderr)
-        sys.exit(1)
+    # 3. Get diff — incremental if a previous review exists, full otherwise
+    incremental = False
+    if not cmd_info:
+        last_sha = get_last_reviewed_sha()
+        if last_sha and last_sha != HEAD_SHA:
+            print(f"Incremental review: new commits since last review ({last_sha[:8]}..{HEAD_SHA[:8]})...")
+            try:
+                diff = get_diff_incremental(last_sha, HEAD_SHA)
+                incremental = True
+            except Exception as exc:
+                print(f"Incremental diff failed ({exc}), falling back to full diff.", file=sys.stderr)
+
+    if not incremental:
+        print(f"Fetching PR diff (origin/{BASE_REF}...{HEAD_SHA})...")
+        try:
+            diff = get_diff(BASE_REF, HEAD_SHA)
+        except Exception as exc:
+            print(f"Failed to get diff: {exc}", file=sys.stderr)
+            sys.exit(1)
 
     diff_bytes = len(diff.encode())
     if diff_bytes == 0:
