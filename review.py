@@ -38,6 +38,7 @@ HEAD_SHA = os.environ.get("HEAD_SHA")
 COMMENT_BODY = os.environ.get("COMMENT_BODY")
 
 IGNORE_PATTERNS: List[str] = []
+REVIEW_MODELS: Dict[str, str] = {}  # per-review-type model overrides
 
 DEFAULT_IGNORE_PATTERNS: List[str] = [
     "*.pb.go", "*.generated.go",
@@ -165,7 +166,7 @@ REVIEW_CONFIGS = {
 
 def load_project_config() -> None:
     """Load project-specific configuration from .groundhog.yaml or .groundhog.json."""
-    global MODEL, REVIEWS, MAX_DIFF_BYTES, REVIEW_CONFIGS, LITE_MODE, IGNORE_PATTERNS
+    global MODEL, REVIEWS, MAX_DIFF_BYTES, REVIEW_CONFIGS, LITE_MODE, IGNORE_PATTERNS, REVIEW_MODELS
     
     cfg = None
     if os.path.exists(".groundhog.json"):
@@ -208,10 +209,18 @@ def load_project_config() -> None:
         for rtype in REVIEW_CONFIGS:
             REVIEW_CONFIGS[rtype]["system_prompt"] += f"\n\nExtra instructions for this project:\n{extra}"
 
+    # Per-review-type model overrides
+    if "review_models" in cfg and isinstance(cfg["review_models"], dict):
+        REVIEW_MODELS.update({k: str(v) for k, v in cfg["review_models"].items()})
+        print(f"  Loaded per-review-type model overrides: {list(REVIEW_MODELS.keys())}")
+
     # Add or override review configurations
     if "custom_reviews" in cfg and isinstance(cfg["custom_reviews"], dict):
         print(f"  Loading {len(cfg['custom_reviews'])} custom review types")
         REVIEW_CONFIGS.update(cfg["custom_reviews"])
+        for rtype, rcfg in cfg["custom_reviews"].items():
+            if isinstance(rcfg, dict) and "model" in rcfg:
+                REVIEW_MODELS[rtype] = rcfg["model"]
 
     if "ignore_patterns" in cfg:
         raw = cfg["ignore_patterns"]
@@ -368,13 +377,13 @@ def get_file_content(path: str) -> Optional[str]:
 # LLM calls
 # ---------------------------------------------------------------------------
 
-def call_llm(system_prompt: str, user_content: str, max_tokens: int = 2500) -> Optional[str]:
+def call_llm(system_prompt: str, user_content: str, max_tokens: int = 2500, model: Optional[str] = None) -> Optional[str]:
     # Use simpler prompts if LITE_MODE is active
     if LITE_MODE:
         system_prompt += "\nKeep suggestions extremely brief. Focus only on critical bugs."
 
     payload = json.dumps({
-        "model": MODEL,
+        "model": model or MODEL,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_content},
@@ -705,7 +714,11 @@ def run_reviews(review_types: List[str], diff: str, valid_lines: Dict[str, Set[i
             continue
 
         config = REVIEW_CONFIGS[review_type]
-        print(f"\nRunning {config['emoji']} {config['label']}...")
+        review_model = REVIEW_MODELS.get(review_type) or MODEL
+        if review_model != MODEL:
+            print(f"\nRunning {config['emoji']} {config['label']} (model: {review_model})...")
+        else:
+            print(f"\nRunning {config['emoji']} {config['label']}...")
 
         all_raw_comments = []
         all_summaries = []
@@ -727,7 +740,7 @@ def run_reviews(review_types: List[str], diff: str, valid_lines: Dict[str, Set[i
                 user_message += f"FULL FILE CONTEXT:\n\n{context_str}\n\n"
             user_message += f"PR DIFF CHUNK:\n\n```diff\n{chunk_diff_text}\n```"
 
-            content = call_llm(config["system_prompt"], user_message)
+            content = call_llm(config["system_prompt"], user_message, model=review_model)
             parsed = parse_llm_json(content)
 
             if parsed:
