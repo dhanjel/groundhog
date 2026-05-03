@@ -1002,5 +1002,53 @@ class TestApplyPrLabels(unittest.TestCase):
                       f"Expected label '{label_name}' to be created. Got: {applied_names}")
 
 
+class TestPerReviewTypeModel(unittest.TestCase):
+    def setUp(self):
+        review.MODEL = "primary"
+        review.REVIEW_MODELS.clear()
+
+    def tearDown(self):
+        review.REVIEW_MODELS.clear()
+
+    def test_load_review_models_from_config(self):
+        cfg = {"review_models": {"security": "gpt-4o", "usability": "fast"}}
+        with patch("builtins.open", unittest.mock.mock_open(read_data=json.dumps(cfg))):
+            with patch("os.path.exists", return_value=True):
+                review.load_project_config()
+        self.assertEqual(review.REVIEW_MODELS["security"], "gpt-4o")
+        self.assertEqual(review.REVIEW_MODELS["usability"], "fast")
+
+    def test_custom_review_model_field(self):
+        cfg = {"custom_reviews": {"perf": {"label": "Perf", "emoji": "⚡", "system_prompt": "x", "model": "gpt-4o"}}}
+        with patch("builtins.open", unittest.mock.mock_open(read_data=json.dumps(cfg))):
+            with patch("os.path.exists", return_value=True):
+                review.load_project_config()
+        self.assertEqual(review.REVIEW_MODELS.get("perf"), "gpt-4o")
+
+    def test_call_llm_uses_model_param(self):
+        with patch("urllib.request.urlopen") as mock_open:
+            mock_resp = unittest.mock.MagicMock()
+            mock_resp.__enter__ = lambda s: s
+            mock_resp.__exit__ = unittest.mock.MagicMock(return_value=False)
+            mock_resp.read.return_value = json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
+            mock_open.return_value = mock_resp
+            review.call_llm("sys", "user", model="custom-model")
+            req = mock_open.call_args[0][0]
+            body = json.loads(req.data.decode())
+            self.assertEqual(body["model"], "custom-model")
+
+    def test_call_llm_falls_back_to_global_model(self):
+        with patch("urllib.request.urlopen") as mock_open:
+            mock_resp = unittest.mock.MagicMock()
+            mock_resp.__enter__ = lambda s: s
+            mock_resp.__exit__ = unittest.mock.MagicMock(return_value=False)
+            mock_resp.read.return_value = json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
+            mock_open.return_value = mock_resp
+            review.call_llm("sys", "user")
+            req = mock_open.call_args[0][0]
+            body = json.loads(req.data.decode())
+            self.assertEqual(body["model"], review.MODEL)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
