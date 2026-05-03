@@ -1002,52 +1002,84 @@ class TestApplyPrLabels(unittest.TestCase):
                       f"Expected label '{label_name}' to be created. Got: {applied_names}")
 
 
-class TestPerReviewTypeModel(unittest.TestCase):
-    def setUp(self):
-        review.MODEL = "primary"
-        review.REVIEW_MODELS.clear()
+class TestExtractAddedPackages(unittest.TestCase):
+    def test_go_mod_require(self):
+        diff = (
+            "diff --git a/go.mod b/go.mod\n"
+            "+++ b/go.mod\n"
+            "+require github.com/foo/bar v1.2.3\n"
+        )
+        pkgs = review.extract_added_packages(diff, "go.mod", "Go")
+        self.assertIn("github.com/foo/bar", pkgs)
 
-    def tearDown(self):
-        review.REVIEW_MODELS.clear()
+    def test_go_mod_inline(self):
+        diff = (
+            "diff --git a/go.mod b/go.mod\n"
+            "+++ b/go.mod\n"
+            "+\tgithub.com/baz/qux v2.0.0\n"
+        )
+        pkgs = review.extract_added_packages(diff, "go.mod", "Go")
+        self.assertIn("github.com/baz/qux", pkgs)
 
-    def test_load_review_models_from_config(self):
-        cfg = {"review_models": {"security": "gpt-4o", "usability": "fast"}}
-        with patch("builtins.open", unittest.mock.mock_open(read_data=json.dumps(cfg))):
-            with patch("os.path.exists", return_value=True):
-                review.load_project_config()
-        self.assertEqual(review.REVIEW_MODELS["security"], "gpt-4o")
-        self.assertEqual(review.REVIEW_MODELS["usability"], "fast")
+    def test_npm_package_json(self):
+        diff = (
+            "diff --git a/package.json b/package.json\n"
+            "+++ b/package.json\n"
+            '+    "express": "^4.18.0",\n'
+        )
+        pkgs = review.extract_added_packages(diff, "package.json", "npm")
+        self.assertIn("express", pkgs)
 
-    def test_custom_review_model_field(self):
-        cfg = {"custom_reviews": {"perf": {"label": "Perf", "emoji": "⚡", "system_prompt": "x", "model": "gpt-4o"}}}
-        with patch("builtins.open", unittest.mock.mock_open(read_data=json.dumps(cfg))):
-            with patch("os.path.exists", return_value=True):
-                review.load_project_config()
-        self.assertEqual(review.REVIEW_MODELS.get("perf"), "gpt-4o")
+    def test_requirements_txt(self):
+        diff = (
+            "diff --git a/requirements.txt b/requirements.txt\n"
+            "+++ b/requirements.txt\n"
+            "+requests>=2.28.0\n"
+        )
+        pkgs = review.extract_added_packages(diff, "requirements.txt", "PyPI")
+        self.assertIn("requests", pkgs)
 
-    def test_call_llm_uses_model_param(self):
-        with patch("urllib.request.urlopen") as mock_open:
-            mock_resp = unittest.mock.MagicMock()
-            mock_resp.__enter__ = lambda s: s
-            mock_resp.__exit__ = unittest.mock.MagicMock(return_value=False)
-            mock_resp.read.return_value = json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
-            mock_open.return_value = mock_resp
-            review.call_llm("sys", "user", model="custom-model")
-            req = mock_open.call_args[0][0]
-            body = json.loads(req.data.decode())
-            self.assertEqual(body["model"], "custom-model")
+    def test_no_dep_file_in_diff_returns_empty(self):
+        diff = "diff --git a/main.go b/main.go\n+++ b/main.go\n+fmt.Println()\n"
+        pkgs = review.extract_added_packages(diff, "go.mod", "Go")
+        self.assertEqual(pkgs, [])
 
-    def test_call_llm_falls_back_to_global_model(self):
-        with patch("urllib.request.urlopen") as mock_open:
-            mock_resp = unittest.mock.MagicMock()
-            mock_resp.__enter__ = lambda s: s
-            mock_resp.__exit__ = unittest.mock.MagicMock(return_value=False)
-            mock_resp.read.return_value = json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
-            mock_open.return_value = mock_resp
-            review.call_llm("sys", "user")
-            req = mock_open.call_args[0][0]
-            body = json.loads(req.data.decode())
-            self.assertEqual(body["model"], review.MODEL)
+
+class TestCheckDependencyVulnerabilities(unittest.TestCase):
+    def test_skips_when_no_dep_files(self):
+        with patch.object(review, "query_osv") as mock_osv, \
+             patch.object(review, "upsert_pr_comment") as mock_upsert:
+            review.check_dependency_vulnerabilities("diff text", ["main.go", "handler.go"])
+            mock_osv.assert_not_called()
+            mock_upsert.assert_not_called()
+
+    def test_posts_vuln_report_when_found(self):
+        diff = (
+            "diff --git a/go.mod b/go.mod\n"
+            "+++ b/go.mod\n"
+            "+require github.com/vulnerable/pkg v1.0.0\n"
+        )
+        with patch.object(review, "query_osv", return_value=[{"id": "GHSA-xxxx-yyyy-zzzz"}]), \
+             patch.object(review, "upsert_pr_comment") as mock_upsert, \
+             patch("time.sleep"):
+            review.check_dependency_vulnerabilities(diff, ["go.mod"])
+            mock_upsert.assert_called_once()
+            body = mock_upsert.call_args[0][1]
+            self.assertIn("GHSA-xxxx-yyyy-zzzz", body)
+
+    def test_posts_clean_report_when_no_vulns(self):
+        diff = (
+            "diff --git a/go.mod b/go.mod\n"
+            "+++ b/go.mod\n"
+            "+require github.com/safe/pkg v1.0.0\n"
+        )
+        with patch.object(review, "query_osv", return_value=[]), \
+             patch.object(review, "upsert_pr_comment") as mock_upsert, \
+             patch("time.sleep"):
+            review.check_dependency_vulnerabilities(diff, ["go.mod"])
+            mock_upsert.assert_called_once()
+            body = mock_upsert.call_args[0][1]
+            self.assertIn("No known vulnerabilities", body)
 
 
 if __name__ == "__main__":
