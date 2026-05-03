@@ -323,14 +323,70 @@ def parse_diff(diff_text: str) -> Dict[str, Set[int]]:
     return files
 
 
-def gather_context(files: List[str], max_bytes: int) -> str:
-    """Read full content of multiple files and return as a formatted string."""
+def extract_symbols_from_diff(diff_text: str) -> List[str]:
+    """Extract identifiers referenced in the diff for codebase-aware context lookups."""
+    symbols: Set[str] = set()
+    for line in diff_text.splitlines():
+        if not (line.startswith("+") or line.startswith("-")):
+            continue
+        line = line[1:]
+        # Go/Python/JS: func/type/class/const/var/def declarations
+        for m in re.finditer(r'\b(?:func|type|const|var|def|class)\s+([A-Za-z_][A-Za-z0-9_]*)', line):
+            symbols.add(m.group(1))
+        # Exported/PascalCase identifiers (Go exported names, Python classes)
+        for m in re.finditer(r'\b([A-Z][A-Za-z0-9]{2,})\b', line):
+            symbols.add(m.group(1))
+    noise = {"String", "Error", "True", "False", "None", "Type", "Bool", "Int", "Map", "New"}
+    return [s for s in symbols if s not in noise]
+
+
+def grep_symbol_context(symbol: str, max_results: int = 3) -> List[str]:
+    """Return up to max_results file:line snippets where a symbol is defined."""
+    try:
+        result = subprocess.run(
+            ["git", "grep", "-n", "--", symbol],
+            capture_output=True, text=True, timeout=5,
+        )
+        lines = [l for l in result.stdout.splitlines() if ":" in l]
+        defs = [l for l in lines if re.search(r'\b(?:func|def|class|type|const)\b', l)]
+        return (defs or lines)[:max_results]
+    except Exception:
+        return []
+
+
+def gather_context(files: List[str], max_bytes: int, diff_text: str = "") -> str:
+    """Read full content of modified files and relevant symbol definitions from codebase."""
     context_blocks = []
+    included_files: Set[str] = set()
+    budget = max_bytes
+
     for path in files:
         content = get_file_content(path)
         if content:
-            if len(content.encode()) < max_bytes:
+            encoded = content.encode()
+            if len(encoded) < budget:
                 context_blocks.append(f"File: {path}\n---\n{content}\n---")
+                budget -= len(encoded)
+                included_files.add(path)
+
+    # Enrich context with codebase symbol lookups
+    if diff_text and budget > 2000:
+        symbols = extract_symbols_from_diff(diff_text)
+        seen_snippets: Set[str] = set()
+        extra_lines = []
+        for symbol in symbols[:30]:
+            for snippet in grep_symbol_context(symbol):
+                file_part = snippet.split(":")[0]
+                if file_part in included_files:
+                    continue
+                if snippet not in seen_snippets:
+                    seen_snippets.add(snippet)
+                    extra_lines.append(snippet)
+        if extra_lines:
+            block = "Related definitions from codebase:\n" + "\n".join(extra_lines[:60])
+            if len(block.encode()) < budget:
+                context_blocks.append(block)
+
     return "\n\n".join(context_blocks)
 
 
@@ -863,7 +919,7 @@ def run_reviews(review_types: List[str], diff: str, valid_lines: Dict[str, Set[i
                 if line.startswith("+++ b/"):
                     chunk_files.append(line[6:])
             
-            context_str = gather_context(chunk_files, MAX_DIFF_BYTES)
+            context_str = gather_context(chunk_files, MAX_DIFF_BYTES, diff_text=chunk_diff_text)
 
             user_message = f"Review this PR diff chunk. I have also provided the full content of the modified files for context.\n\n"
             if context_str:
@@ -997,7 +1053,7 @@ def run_ask(question: str, diff: str, files: List[str]) -> None:
         print("  No question provided for /ask")
         return
 
-    context = gather_context(files, MAX_DIFF_BYTES)
+    context = gather_context(files, MAX_DIFF_BYTES, diff_text=diff)
 
     prompt = "You are a senior developer answering a question about a pull request."
     user_message = (
