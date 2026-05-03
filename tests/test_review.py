@@ -1269,7 +1269,11 @@ class TestGetLastReviewedSha(unittest.TestCase):
 
 class TestRunWalkthroughShaEmbedding(unittest.TestCase):
     def setUp(self):
+        self._orig_sha = review.HEAD_SHA
         review.HEAD_SHA = "deadbeef12345678"
+
+    def tearDown(self):
+        review.HEAD_SHA = self._orig_sha
 
     def test_walkthrough_embeds_head_sha(self):
         def fake_llm(*args, **kwargs):
@@ -1280,6 +1284,75 @@ class TestRunWalkthroughShaEmbedding(unittest.TestCase):
             review.run_walkthrough("diff text", [])
             body = mock_upsert.call_args[0][1]
             self.assertIn("<!-- groundhog:head-sha:deadbeef12345678 -->", body)
+
+
+class TestParseCommandMentions(unittest.TestCase):
+    def test_slash_command_takes_priority_over_mention(self):
+        body = "@groundhog what's this?\n/ask explain the logic"
+        result = review.parse_command(body)
+        self.assertEqual(result["cmd"], "ask")
+
+    def test_groundhog_mention_parsed_as_reply(self):
+        result = review.parse_command("@groundhog why is this nullable?")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["cmd"], "reply")
+        self.assertEqual(result["args"], "why is this nullable?")
+
+    def test_groundhog_mention_multiline(self):
+        result = review.parse_command("@groundhog\ncan you explain this further?")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["cmd"], "reply")
+
+    def test_no_command_no_mention_returns_none(self):
+        result = review.parse_command("just a regular comment with no command")
+        self.assertIsNone(result)
+
+    def test_empty_body_returns_none(self):
+        self.assertIsNone(review.parse_command(""))
+
+
+class TestRunReply(unittest.TestCase):
+    def setUp(self):
+        self._orig_comment_id = review.COMMENT_ID
+
+    def tearDown(self):
+        review.COMMENT_ID = self._orig_comment_id
+
+    def test_posts_answer_as_pr_comment_without_comment_id(self):
+        review.COMMENT_ID = None
+        diff = "diff --git a/main.go b/main.go\n+++ b/main.go\n+func Foo() {}\n"
+        with patch.object(review, "call_llm", return_value="Here is my answer."), \
+             patch.object(review, "gather_context", return_value=""), \
+             patch.object(review, "forgejo_request") as mock_req:
+            review.run_reply("why is this here?", diff, ["main.go"])
+            mock_req.assert_called()
+            call_args = mock_req.call_args_list[-1]
+            self.assertEqual(call_args[0][0], "POST")
+            self.assertIn("comments", call_args[0][1])
+
+    def test_replies_inline_when_comment_id_available(self):
+        review.COMMENT_ID = "42"
+        diff = "diff --git a/main.go b/main.go\n+++ b/main.go\n+func Foo() {}\n"
+        parent = {"path": "main.go", "line": 5, "body": "This looks odd"}
+        with patch.object(review, "call_llm", return_value="Because of X."), \
+             patch.object(review, "gather_context", return_value=""), \
+             patch.object(review, "get_review_comment", return_value=parent), \
+             patch.object(review, "reply_to_review_comment", return_value=True) as mock_reply:
+            review.run_reply("why?", diff, ["main.go"])
+            mock_reply.assert_called_once_with("42", "Because of X.")
+
+    def test_skips_when_no_question(self):
+        with patch.object(review, "call_llm") as mock_llm:
+            review.run_reply("", "diff text", [])
+            mock_llm.assert_not_called()
+
+    def test_skips_on_llm_failure(self):
+        review.COMMENT_ID = None
+        with patch.object(review, "call_llm", return_value=None), \
+             patch.object(review, "gather_context", return_value=""), \
+             patch.object(review, "forgejo_request") as mock_req:
+            review.run_reply("question", "diff", [])
+            mock_req.assert_not_called()
 
 
 if __name__ == "__main__":
