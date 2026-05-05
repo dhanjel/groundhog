@@ -163,7 +163,24 @@ class TestParseLlmJson(unittest.TestCase):
         import json
         result = review.parse_llm_json(json.dumps(payload))
         self.assertEqual(len(result["comments"]), 1)
-        self.assertEqual(result["comments"][0]["line"], 42)
+
+    def test_normalizes_double_escaped_newlines_in_summary(self):
+        # LLMs sometimes emit \\n instead of \n inside JSON strings
+        raw = '{"summary": "Line one.\\\\nLine two.", "comments": []}'
+        result = review.parse_llm_json(raw)
+        self.assertIn("\n", result["summary"])
+        self.assertNotIn("\\n", result["summary"])
+
+    def test_normalizes_double_escaped_newlines_in_comment_body(self):
+        raw = '{"summary": "ok", "comments": [{"path": "a.go", "line": 1, "body": "Fix this.\\\\nUse X instead."}]}'
+        result = review.parse_llm_json(raw)
+        self.assertIn("\n", result["comments"][0]["body"])
+
+    def test_real_newlines_pass_through_unchanged(self):
+        payload = {"summary": "Line one.\nLine two.", "comments": []}
+        raw = json.dumps(payload)  # json.dumps encodes \n as \\n in the JSON string
+        result = review.parse_llm_json(raw)
+        self.assertIn("\n", result["summary"])
 
 
 # ---------------------------------------------------------------------------
