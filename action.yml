@@ -1,6 +1,6 @@
 name: 'Groundhog AI Review'
 description: 'Multi-angle AI code review with inline PR comments (code, security, usability)'
-author: 'pixbit'
+author: 'dhanjel'
 
 inputs:
   litellm-url:
@@ -9,9 +9,12 @@ inputs:
   litellm-token:
     description: 'LiteLLM API token'
     required: true
+  platform-token:
+    description: 'Platform API token (GitHub or Forgejo) — pass secrets.GITHUB_TOKEN'
+    required: false
   gitea-token:
-    description: 'Forgejo API token — pass secrets.GITHUB_TOKEN'
-    required: true
+    description: 'DEPRECATED: Use platform-token instead. Forgejo API token — pass secrets.GITHUB_TOKEN'
+    required: false
   model:
     description: 'LLM model identifier passed to LiteLLM'
     required: false
@@ -46,7 +49,7 @@ runs:
       env:
         LITELLM_URL: ${{ inputs.litellm-url }}
         LITELLM_TOKEN: ${{ inputs.litellm-token }}
-        GITEA_TOKEN: ${{ inputs.gitea-token }}
+        PLATFORM_TOKEN: ${{ inputs.platform-token || inputs.gitea-token }}
         MODEL: ${{ inputs.model }}
         REVIEWS: ${{ inputs.reviews }}
         MAX_DIFF_BYTES: ${{ inputs.max-diff-bytes }}

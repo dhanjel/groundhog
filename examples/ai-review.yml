@@ -1,4 +1,4 @@
-# Drop this file into .forgejo/workflows/ in any repository.
+# Drop this file into .github/workflows/ (GitHub) or .forgejo/workflows/ (Forgejo).
 # Required secrets/vars (set at org or repo level):
 #   vars.LITELLM_URL   — your LiteLLM base URL
 #   secrets.LITELLM_TOKEN — your LiteLLM API token
@@ -25,11 +25,11 @@ jobs:
       (github.event_name == 'pull_request' && github.event.pull_request.draft == false) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request)
     steps:
-      - uses: https://git.pixbit.se/pixbit/groundhog@main
+      - uses: dhanjel/groundhog@main
         with:
           litellm-url: ${{ vars.LITELLM_URL }}
           litellm-token: ${{ secrets.LITELLM_TOKEN }}
-          gitea-token: ${{ secrets.GITHUB_TOKEN }}
+          platform-token: ${{ secrets.GITHUB_TOKEN }}
           delay-seconds: '30'
           # model: primary          # override LiteLLM model if needed
           # reviews: code,security  # omit usability review for this repo

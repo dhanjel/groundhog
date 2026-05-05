@@ -13,7 +13,7 @@ from unittest.mock import patch, call
 _STUBS = {
     "LITELLM_URL": "http://litellm.stub",
     "LITELLM_TOKEN": "tok-stub",
-    "GITEA_TOKEN": "gitea-stub",
+    "PLATFORM_TOKEN": "plat-stub",
     "REPO": "owner/repo",
     "PR_NUMBER": "7",
     "BASE_REF": "main",
@@ -378,7 +378,7 @@ class TestParseCommand(unittest.TestCase):
 
 class TestGetPrInfo(unittest.TestCase):
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_fetches_correct_endpoint(self, mock_req):
         mock_req.return_value = {"number": 7}
         res = review.get_pr_info("owner/repo", "7")
@@ -505,7 +505,7 @@ class TestMainContextAwareness(unittest.TestCase):
 
 class TestPostPrReview(unittest.TestCase):
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_filters_out_invalid_line(self, mock_req):
         mock_req.return_value = {"id": 1}
         valid = {"main.go": {10, 11}}
@@ -520,13 +520,34 @@ class TestPostPrReview(unittest.TestCase):
         self.assertEqual(len(inline), 1)
         self.assertEqual(inline[0]["new_position"], 10)
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
+    def test_github_formatting(self, mock_req):
+        mock_req.return_value = {"id": 1}
+        original_url = review.SERVER_URL
+        original_is_github = review.IS_GITHUB
+        try:
+            review.SERVER_URL = "https://github.com"
+            review.IS_GITHUB = True
+            valid = {"main.go": {10}}
+            raw = [{"path": "main.go", "line": 10, "body": "fix this"}]
+            result = review.post_pr_review("code", "summary", raw, valid)
+            self.assertIsNotNone(result)
+            inline, _ = result
+            self.assertEqual(len(inline), 1)
+            self.assertEqual(inline[0]["line"], 10)
+            self.assertEqual(inline[0]["side"], "RIGHT")
+            self.assertNotIn("new_position", inline[0])
+        finally:
+            review.SERVER_URL = original_url
+            review.IS_GITHUB = original_is_github
+
+    @patch("review.platform_request")
     def test_returns_none_on_api_failure(self, mock_req):
         mock_req.return_value = None
         result = review.post_pr_review("code", "summary", [], {})
         self.assertIsNone(result)
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_skips_blank_body_comments(self, mock_req):
         mock_req.return_value = {"id": 1}
         valid = {"a.go": {5}}
@@ -539,7 +560,7 @@ class TestPostPrReview(unittest.TestCase):
         self.assertEqual(len(inline), 1)
         self.assertIn("real comment", inline[0]["body"])
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_passes_head_sha_as_commit_id(self, mock_req):
         mock_req.return_value = {"id": 1}
         review.post_pr_review("code", "summary", [], {})
@@ -547,14 +568,14 @@ class TestPostPrReview(unittest.TestCase):
         posted_body = mock_req.call_args[0][2]  # third positional arg is data dict
         self.assertEqual(posted_body["commit_id"], review.HEAD_SHA)
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_empty_raw_comments_posts_zero_inline(self, mock_req):
         mock_req.return_value = {"id": 1}
         result = review.post_pr_review("code", "summary", [], {"a.go": {1}})
         inline, severity_counts = result
         self.assertEqual(inline, [])
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_supports_multi_line_range(self, mock_req):
         mock_req.return_value = {"id": 1}
         valid = {"main.go": {10, 11, 12}}
@@ -571,7 +592,7 @@ class TestPostPrReview(unittest.TestCase):
         posted_body = mock_req.call_args[0][2]
         self.assertEqual(posted_body["comments"][0]["start_line"], 10)
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_severity_badge_prefixed_to_body(self, mock_req):
         mock_req.return_value = {"id": 1}
         valid = {"a.go": {5}}
@@ -585,7 +606,7 @@ class TestPostPrReview(unittest.TestCase):
         self.assertIn("Null pointer risk", inline[0]["body"])
         self.assertEqual(severity_counts["critical"], 1)
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_severity_counts_all_levels(self, mock_req):
         mock_req.return_value = {"id": 1}
         valid = {"a.go": {1, 2, 3, 4}}
@@ -602,7 +623,7 @@ class TestPostPrReview(unittest.TestCase):
         self.assertEqual(severity_counts["minor"],     1)
         self.assertEqual(severity_counts["nitpick"],   1)
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_no_severity_field_is_backward_compatible(self, mock_req):
         mock_req.return_value = {"id": 1}
         valid = {"a.go": {5}}
@@ -617,7 +638,7 @@ class TestPostPrReview(unittest.TestCase):
         # All counts remain zero
         self.assertEqual(sum(severity_counts.values()), 0)
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_severity_badges_for_all_levels(self, mock_req):
         mock_req.return_value = {"id": 1}
         valid = {"a.go": {1, 2, 3, 4}}
@@ -754,7 +775,7 @@ class TestRunDescribe(unittest.TestCase):
 
     @patch("review.get_pr_info")
     @patch("review.call_llm")
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_overwrites_if_marker_present(self, mock_req, mock_llm, mock_get_info):
         mock_get_info.return_value = {"body": "<!-- groundhog:description -->\nold"}
         mock_llm.return_value = "new description"
@@ -764,7 +785,7 @@ class TestRunDescribe(unittest.TestCase):
 
     @patch("review.get_pr_info")
     @patch("review.call_llm")
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_skips_if_manual_description_exists(self, mock_req, mock_llm, mock_get_info):
         mock_get_info.return_value = {"body": "Manual description"}
         review.run_describe("diff")
@@ -772,7 +793,7 @@ class TestRunDescribe(unittest.TestCase):
 
     @patch("review.get_pr_info")
     @patch("review.call_llm")
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_overwrites_if_empty(self, mock_req, mock_llm, mock_get_info):
         mock_get_info.return_value = {"body": ""}
         mock_llm.return_value = "new description"
@@ -781,7 +802,7 @@ class TestRunDescribe(unittest.TestCase):
 
     @patch("review.get_pr_info")
     @patch("review.call_llm")
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_forces_overwrite(self, mock_req, mock_llm, mock_get_info):
         mock_get_info.return_value = {"body": "Manual description"}
         mock_llm.return_value = "new"
@@ -795,7 +816,7 @@ class TestRunDescribe(unittest.TestCase):
 
 class TestUpsertPrComment(unittest.TestCase):
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     @patch("review.list_pr_comments")
     def test_creates_when_no_existing_comment(self, mock_list, mock_req):
         mock_list.return_value = []
@@ -811,7 +832,7 @@ class TestUpsertPrComment(unittest.TestCase):
             {"body": "body text"},
         )
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     @patch("review.list_pr_comments")
     def test_patches_existing_comment(self, mock_list, mock_req):
         marker = "<!-- groundhog:review:code -->"
@@ -830,7 +851,7 @@ class TestUpsertPrComment(unittest.TestCase):
             {"body": "new body"},
         )
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     @patch("review.list_pr_comments")
     def test_ignores_different_review_type_marker(self, mock_list, mock_req):
         # Security review comment exists, but we're upserting the code review
@@ -844,7 +865,7 @@ class TestUpsertPrComment(unittest.TestCase):
         # Must POST (not PATCH) since no code-review comment exists
         self.assertEqual(mock_req.call_args[0][0], "POST")
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     @patch("review.list_pr_comments")
     def test_returns_false_on_api_failure(self, mock_list, mock_req):
         mock_list.return_value = []
@@ -861,7 +882,7 @@ class TestUpsertPrComment(unittest.TestCase):
 
 class TestPostCommitStatus(unittest.TestCase):
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_posts_to_correct_endpoint(self, mock_req):
         mock_req.return_value = {"id": 1}
         review.post_commit_status("pending", "Review in progress")
@@ -870,7 +891,7 @@ class TestPostCommitStatus(unittest.TestCase):
         self.assertEqual(args[0], "POST")
         self.assertEqual(args[1], f"repos/{review.REPO}/statuses/{review.HEAD_SHA}")
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_correct_fields_in_payload(self, mock_req):
         mock_req.return_value = {"id": 1}
         review.post_commit_status("success", "Review complete")
@@ -880,7 +901,7 @@ class TestPostCommitStatus(unittest.TestCase):
         self.assertEqual(data["description"], "Review complete")
         self.assertIn(review.PR_NUMBER, data["target_url"])
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_truncates_description_to_140(self, mock_req):
         mock_req.return_value = {"id": 1}
         long_desc = "x" * 200
@@ -888,7 +909,7 @@ class TestPostCommitStatus(unittest.TestCase):
         data = mock_req.call_args[0][2]
         self.assertEqual(len(data["description"]), 140)
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_no_op_when_head_sha_missing(self, mock_req):
         original_sha = review.HEAD_SHA
         try:
@@ -910,56 +931,56 @@ class TestApplyPrLabels(unittest.TestCase):
         lines = ["+added line\n"] * added_lines
         return "".join(lines)
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_size_xs_below_10(self, mock_req):
         mock_req.side_effect = self._mock_forgejo_side_effect
         diff = self._make_diff(5)
         review.apply_pr_labels(diff, ["main.py"])
         self._assert_label_applied(mock_req, "size/XS")
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_size_s_below_50(self, mock_req):
         mock_req.side_effect = self._mock_forgejo_side_effect
         diff = self._make_diff(25)
         review.apply_pr_labels(diff, ["main.py"])
         self._assert_label_applied(mock_req, "size/S")
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_size_m_below_200(self, mock_req):
         mock_req.side_effect = self._mock_forgejo_side_effect
         diff = self._make_diff(100)
         review.apply_pr_labels(diff, ["main.py"])
         self._assert_label_applied(mock_req, "size/M")
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_size_l_below_500(self, mock_req):
         mock_req.side_effect = self._mock_forgejo_side_effect
         diff = self._make_diff(300)
         review.apply_pr_labels(diff, ["main.py"])
         self._assert_label_applied(mock_req, "size/L")
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_size_xl_at_500_or_above(self, mock_req):
         mock_req.side_effect = self._mock_forgejo_side_effect
         diff = self._make_diff(600)
         review.apply_pr_labels(diff, ["main.py"])
         self._assert_label_applied(mock_req, "size/XL")
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_dep_files_trigger_dependencies_label(self, mock_req):
         mock_req.side_effect = self._mock_forgejo_side_effect
         diff = self._make_diff(5)
         review.apply_pr_labels(diff, ["go.mod"])
         self._assert_label_applied(mock_req, "dependencies")
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_package_json_triggers_dependencies_label(self, mock_req):
         mock_req.side_effect = self._mock_forgejo_side_effect
         diff = self._make_diff(5)
         review.apply_pr_labels(diff, ["package.json"])
         self._assert_label_applied(mock_req, "dependencies")
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_doc_majority_triggers_documentation_label(self, mock_req):
         mock_req.side_effect = self._mock_forgejo_side_effect
         diff = self._make_diff(5)
@@ -967,7 +988,7 @@ class TestApplyPrLabels(unittest.TestCase):
         review.apply_pr_labels(diff, ["README.md", "guide.rst", "notes.txt", "main.py"])
         self._assert_label_applied(mock_req, "documentation")
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_test_majority_triggers_tests_label(self, mock_req):
         mock_req.side_effect = self._mock_forgejo_side_effect
         diff = self._make_diff(5)
@@ -975,7 +996,7 @@ class TestApplyPrLabels(unittest.TestCase):
         review.apply_pr_labels(diff, ["test_a.py", "test_b.py", "test_c.py", "main.py"])
         self._assert_label_applied(mock_req, "tests")
 
-    @patch("review.forgejo_request")
+    @patch("review.platform_request")
     def test_stale_size_labels_removed(self, mock_req):
         """Existing size/* labels on the PR should be deleted before new ones are applied."""
         def side_effect(method, path, data=None):
@@ -1340,7 +1361,7 @@ class TestRunReply(unittest.TestCase):
         diff = "diff --git a/main.go b/main.go\n+++ b/main.go\n+func Foo() {}\n"
         with patch.object(review, "call_llm", return_value="Here is my answer."), \
              patch.object(review, "gather_context", return_value=""), \
-             patch.object(review, "forgejo_request") as mock_req:
+             patch.object(review, "platform_request") as mock_req:
             review.run_reply("why is this here?", diff, ["main.go"])
             mock_req.assert_called()
             call_args = mock_req.call_args_list[-1]
@@ -1367,7 +1388,7 @@ class TestRunReply(unittest.TestCase):
         review.COMMENT_ID = None
         with patch.object(review, "call_llm", return_value=None), \
              patch.object(review, "gather_context", return_value=""), \
-             patch.object(review, "forgejo_request") as mock_req:
+             patch.object(review, "platform_request") as mock_req:
             review.run_reply("question", "diff", [])
             mock_req.assert_not_called()
 
