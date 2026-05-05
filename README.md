@@ -2,10 +2,13 @@
   <img src="logo.png" width="250" alt="groundhog logo">
 </p>
 
-
 # groundhog
 
-Reusable Forgejo composite action for AI-powered code review.
+> [!IMPORTANT]
+> **Personal project notice**
+> This is a personal project built for a specific self-hosted setup and shared as-is for anyone curious about a similar problem. It was developed with AI assistance (Claude). There is no warranty, no guarantee that it will work with your setup, and no active support. Use it as a reference or starting point — but expect to adapt it to your own environment.
+
+Reusable composite action for AI-powered code review on GitHub and Forgejo.
 Posts three focused review passes as separate PR reviews with **inline line-level comments**.
 
 ## What it does
@@ -22,7 +25,7 @@ Each pass posts a named PR review with an overall summary and inline comments an
 
 ## Usage
 
-Copy [`examples/ai-review.yml`](examples/ai-review.yml) into `.forgejo/workflows/` in any repository:
+Copy [`examples/ai-review.yml`](examples/ai-review.yml) into `.github/workflows/` (GitHub) or `.forgejo/workflows/` (Forgejo) in any repository:
 
 ```yaml
 name: AI Code Review
@@ -36,11 +39,11 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event.pull_request.draft == false
     steps:
-      - uses: https://git.pixbit.se/pixbit/groundhog@main
+      - uses: dhanjel/groundhog@main
         with:
           litellm-url: ${{ vars.LITELLM_URL }}
           litellm-token: ${{ secrets.LITELLM_TOKEN }}
-          gitea-token: ${{ secrets.GITHUB_TOKEN }}
+          platform-token: ${{ secrets.GITHUB_TOKEN }}
 ```
 
 ### Required configuration
@@ -52,7 +55,7 @@ Set these at the organisation or repository level:
 | `LITELLM_URL` | Variable | LiteLLM base URL |
 | `LITELLM_TOKEN` | Secret | LiteLLM API token |
 
-`GITHUB_TOKEN` is provided automatically by Forgejo.
+`GITHUB_TOKEN` is provided automatically by both GitHub and Forgejo.
 
 ### Commands
 
@@ -97,6 +100,21 @@ custom_reviews:
 # Use simpler prompts for local models (e.g. Llama 3 8B)
 lite_mode: true
 ```
+
+### Customizing Prompts
+
+You can fully customize the AI's instructions by placing markdown files in a `.groundhog/prompts/` directory at the root of your repository. Groundhog will look for these files before falling back to its defaults:
+
+- `.groundhog/prompts/code.md`: The main code review prompt.
+- `.groundhog/prompts/security.md`: The security review prompt.
+- `.groundhog/prompts/usability.md`: The usability review prompt.
+- `.groundhog/prompts/improve.md`: The prompt for the `/improve` command.
+- `.groundhog/prompts/describe.md`: The prompt for the `/describe` command.
+- `.groundhog/prompts/walkthrough.md`: The prompt for the initial PR walkthrough.
+- `.groundhog/prompts/ask.md`: The prompt for the `/ask` command.
+- `.groundhog/prompts/test.md`: The prompt for the `/test` command.
+
+When overriding a review prompt (code, security, usability, improve, walkthrough), ensure your custom prompt still instructs the LLM to return the exact JSON structure required by Groundhog.
 
 ### Local-First Models (Ollama, vLLM, etc.)
 
@@ -171,11 +189,11 @@ concurrency:
 jobs:
   ai-review:
     steps:
-      - uses: https://git.pixbit.se/pixbit/groundhog@main
+      - uses: dhanjel/groundhog@main
         with:
           litellm-url: ${{ vars.LITELLM_URL }}
           litellm-token: ${{ secrets.LITELLM_TOKEN }}
-          gitea-token: ${{ secrets.GITHUB_TOKEN }}
+          platform-token: ${{ secrets.GITHUB_TOKEN }}
           delay-seconds: '30'
 ```
 

@@ -22,11 +22,42 @@ from typing import Dict, List, Optional, Set, Union
 
 LITELLM_URL = os.environ["LITELLM_URL"].rstrip("/")
 LITELLM_TOKEN = os.environ["LITELLM_TOKEN"]
-GITEA_TOKEN = os.environ["GITEA_TOKEN"]
+PLATFORM_TOKEN = os.environ["PLATFORM_TOKEN"]
 REPO = os.environ["REPO"]
 PR_NUMBER = os.environ["PR_NUMBER"]
 SERVER_URL = os.environ["SERVER_URL"].rstrip("/")
-API_BASE = f"{SERVER_URL}/api/v1"
+
+# Paths
+ACTION_PATH = os.path.dirname(os.path.abspath(__file__))
+
+def load_prompt(name: str, fallback: str) -> str:
+    """Load prompt from .groundhog/prompts/ (user) or action prompts/ (bundled)."""
+    # 1. User override
+    user_path = os.path.join(".groundhog", "prompts", f"{name}.md")
+    if os.path.exists(user_path):
+        try:
+            with open(user_path, "r", encoding="utf-8") as f:
+                return f.read().strip()
+        except Exception:
+            pass
+
+    # 2. Bundled prompt
+    bundled_path = os.path.join(ACTION_PATH, "prompts", f"{name}.md")
+    if os.path.exists(bundled_path):
+        try:
+            with open(bundled_path, "r", encoding="utf-8") as f:
+                return f.read().strip()
+        except Exception:
+            pass
+
+    return fallback
+
+# Platform detection
+IS_GITHUB = "github.com" in SERVER_URL.lower()
+if IS_GITHUB:
+    API_BASE = "https://api.github.com"
+else:
+    API_BASE = f"{SERVER_URL}/api/v1"
 
 # Mutable config defaults (can be overridden by .groundhog.yaml)
 MODEL = os.environ.get("MODEL", "primary")
@@ -79,100 +110,22 @@ REVIEW_CONFIGS = {
     "code": {
         "label": "Code Review",
         "emoji": "🔍",
-        "system_prompt": (
-            "You are a senior software engineer performing a thorough code review. "
-            "Focus on: bugs and logic errors, performance issues, code clarity and maintainability, "
-            "missing or incorrect error handling, test coverage gaps, and adherence to best practices.\n\n"
-            "You will receive a git diff. Return ONLY valid JSON — no markdown fences, no explanation outside the JSON. "
-            "Use this exact structure:\n"
-            '{"summary": "<overall review in markdown>", '
-            '"comments": [{"path": "<relative file path>", "line": <end line number>, "start_line": <optional start line number>, "severity": "<level>", "body": "<markdown comment>"}]}\n\n'
-            "Rules:\n"
-            "- Only reference lines present in the diff (added or context lines, never deleted lines).\n"
-            "- `line` must be the exact new-file line number shown in the diff hunk.\n"
-            "- For multi-line suggestions, provide `start_line` (the first line of the range) and `line` (the last line of the range).\n"
-            "- **Actionable Fixes**: If you suggest a code change, use Forgejo's suggestion syntax in the `body` field:\n"
-            "  ```suggestion\n"
-            "  <new code>\n"
-            "  ```\n"
-            "- Classify each comment with a severity level: \"critical\" (blocks merge, correctness/security issue), \"important\" (should fix before merge), \"minor\" (nice to have, non-blocking), \"nitpick\" (style or trivial).\n"
-            "- Keep each comment concise and actionable — suggest a concrete fix where possible.\n"
-            "- Omit files with no issues; omit nit-level style comments.\n"
-            "- Maximum 15 inline comments total.\n"
-            "- If no issues found, set comments to an empty array and say so in the summary."
-        ),
+        "system_prompt": load_prompt("code", "You are a senior software engineer performing a thorough code review."),
     },
     "security": {
         "label": "Security Review",
         "emoji": "🔐",
-        "system_prompt": (
-            "You are a security engineer performing a security-focused code review. "
-            "Focus on: injection vulnerabilities (SQL, command, XSS, template), "
-            "authentication and authorization flaws, sensitive data exposure, "
-            "insecure cryptography, path traversal, SSRF, hardcoded secrets, "
-            "missing input validation, and other OWASP Top 10 issues.\n\n"
-            "You will receive a git diff. Return ONLY valid JSON — no markdown fences, no explanation outside the JSON. "
-            "Use this exact structure:\n"
-            '{"summary": "<overall security assessment in markdown>", '
-            '"comments": [{"path": "<relative file path>", "line": <end line number>, "start_line": <optional start line number>, "severity": "<level>", "body": "<markdown comment>"}]}\n\n'
-            "Rules:\n"
-            "- Only flag genuine security concerns — avoid false positives and theoretical issues.\n"
-            "- Only reference lines present in the diff (added or context lines, never deleted lines).\n"
-            "- `line` must be the exact new-file line number shown in the diff hunk.\n"
-            "- For multi-line suggestions, provide `start_line` (the first line of the range) and `line` (the last line of the range).\n"
-            "- **Actionable Fixes**: If you suggest a code change, use Forgejo's suggestion syntax in the `body` field:\n"
-            "  ```suggestion\n"
-            "  <new code>\n"
-            "  ```\n"
-            "- Classify each comment with a severity level: \"critical\" (blocks merge, correctness/security issue), \"important\" (should fix before merge), \"minor\" (nice to have, non-blocking), \"nitpick\" (style or trivial).\n"
-            "- Maximum 15 inline comments total.\n"
-            "- If no security issues found, state that clearly in the summary and set comments to an empty array."
-        ),
+        "system_prompt": load_prompt("security", "You are a security engineer performing a security-focused code review."),
     },
     "usability": {
         "label": "Usability Review",
         "emoji": "🧑‍💻",
-        "system_prompt": (
-            "You are a developer experience engineer reviewing code for usability and ergonomics. "
-            "Focus on: API design consistency, error message quality and observability, "
-            "naming clarity, documentation gaps, configuration complexity, "
-            "potential breaking changes for existing users, and overall developer experience.\n\n"
-            "You will receive a git diff. Return ONLY valid JSON — no markdown fences, no explanation outside the JSON. "
-            "Use this exact structure:\n"
-            '{"summary": "<overall usability assessment in markdown>", '
-            '"comments": [{"path": "<relative file path>", "line": <end line number>, "start_line": <optional start line number>, "severity": "<level>", "body": "<markdown comment>"}]}\n\n'
-            "Rules:\n"
-            "- Only reference lines present in the diff (added or context lines, never deleted lines).\n"
-            "- `line` must be the exact new-file line number shown in the diff hunk.\n"
-            "- For multi-line suggestions, provide `start_line` (the first line of the range) and `line` (the last line of the range).\n"
-            "- **Actionable Fixes**: If you suggest a code change, use Forgejo's suggestion syntax in the `body` field:\n"
-            "  ```suggestion\n"
-            "  <new code>\n"
-            "  ```\n"
-            "- Classify each comment with a severity level: \"critical\" (blocks merge, correctness/security issue), \"important\" (should fix before merge), \"minor\" (nice to have, non-blocking), \"nitpick\" (style or trivial).\n"
-            "- Keep comments constructive and specific.\n"
-            "- Maximum 15 inline comments total.\n"
-            "- If no usability concerns found, say so in the summary and set comments to an empty array."
-        ),
+        "system_prompt": load_prompt("usability", "You are a developer experience engineer reviewing code for usability and ergonomics."),
     },
     "improve": {
         "label": "Improvement Review",
         "emoji": "💡",
-        "system_prompt": (
-            "You are a senior software engineer focusing on code quality and refactoring. "
-            "Focus on: code readability, reducing complexity, DRY principle, "
-            "better variable naming, and modern language features.\n\n"
-            "You will receive a git diff. Return ONLY valid JSON — no markdown fences, no explanation outside the JSON. "
-            "Use this exact structure:\n"
-            '{"summary": "<overall improvement suggestions in markdown>", '
-            '"comments": [{"path": "<relative file path>", "line": <end line number>, "start_line": <optional start line number>, "severity": "<level>", "body": "<markdown comment>"}]}\n\n'
-            "Rules:\n"
-            "- Only suggest clear improvements that don't change behavior.\n"
-            "- `line` must be the exact new-file line number shown in the diff hunk.\n"
-            "- **Actionable Fixes**: Use Forgejo's suggestion syntax for any refactoring suggestions.\n"
-            "- Classify each comment with a severity level: \"critical\" (blocks merge, correctness/security issue), \"important\" (should fix before merge), \"minor\" (nice to have, non-blocking), \"nitpick\" (style or trivial).\n"
-            "- Maximum 15 inline comments total."
-        ),
+        "system_prompt": load_prompt("improve", "You are a senior software engineer focusing on code quality and refactoring."),
     },
 }
 
@@ -279,8 +232,8 @@ def parse_command(body: str) -> Optional[Dict[str, str]]:
 # ---------------------------------------------------------------------------
 
 def get_pr_info(repo: str, pr_number: str) -> Optional[dict]:
-    """Fetch PR details from Forgejo API."""
-    return forgejo_request("GET", f"repos/{repo}/pulls/{pr_number}")
+    """Fetch PR details from Platform API."""
+    return platform_request("GET", f"repos/{repo}/pulls/{pr_number}")
 
 
 def get_diff(base: str, head: str) -> str:
@@ -545,17 +498,22 @@ def parse_llm_json(content: Optional[str]) -> Optional[dict]:
     return None
 
 # ---------------------------------------------------------------------------
-# Forgejo API
+# Platform API (GitHub / Forgejo)
 # ---------------------------------------------------------------------------
 
-def forgejo_request(method: str, path: str, data: Optional[dict] = None) -> Union[dict, list, None]:
+def platform_request(method: str, path: str, data: Optional[dict] = None) -> Union[dict, list, None]:
     url = f"{API_BASE}/{path}"
     payload = json.dumps(data).encode() if data is not None else None
+    
+    # GitHub prefers Bearer or token; Forgejo prefers token.
+    # Both generally accept 'token <TOKEN>' for now.
+    auth_header = f"token {PLATFORM_TOKEN}"
+    
     req = urllib.request.Request(
         url,
         data=payload,
         headers={
-            "Authorization": f"token {GITEA_TOKEN}",
+            "Authorization": auth_header,
             "Content-Type": "application/json",
             "Accept": "application/json",
         },
@@ -566,9 +524,11 @@ def forgejo_request(method: str, path: str, data: Optional[dict] = None) -> Unio
             return json.loads(resp.read())
     except urllib.error.HTTPError as exc:
         body = exc.read().decode()
-        print(f"  Forgejo {method} {path} → {exc.code}: {body}", file=sys.stderr)
+        platform_name = "GitHub" if IS_GITHUB else "Forgejo"
+        print(f"  {platform_name} {method} {path} → {exc.code}: {body}", file=sys.stderr)
     except Exception as exc:
-        print(f"  Forgejo request failed: {exc}", file=sys.stderr)
+        platform_name = "GitHub" if IS_GITHUB else "Forgejo"
+        print(f"  {platform_name} request failed: {exc}", file=sys.stderr)
     return None
 
 
@@ -601,10 +561,27 @@ def post_pr_review(review_type: str, summary: str, raw_comments: list, valid_lin
             if severity and severity in SEVERITY_BADGES:
                 body = SEVERITY_BADGES[severity] + body
                 severity_counts[severity] += 1
-            comment_payload = {"path": path, "new_position": line, "body": body}
-            if isinstance(start_line, int) and start_line > 0 and start_line < line:
-                comment_payload["start_line"] = start_line
-                comment_payload["start_side"] = "new"
+            
+            if IS_GITHUB:
+                comment_payload = {
+                    "path": path,
+                    "line": line,
+                    "body": body,
+                    "side": "RIGHT"
+                }
+                if isinstance(start_line, int) and start_line > 0 and start_line < line:
+                    comment_payload["start_line"] = start_line
+                    comment_payload["start_side"] = "RIGHT"
+            else:
+                comment_payload = {
+                    "path": path,
+                    "new_position": line,
+                    "body": body
+                }
+                if isinstance(start_line, int) and start_line > 0 and start_line < line:
+                    comment_payload["start_line"] = start_line
+                    comment_payload["start_side"] = "new"
+            
             inline.append(comment_payload)
         else:
             skipped += 1
@@ -613,7 +590,7 @@ def post_pr_review(review_type: str, summary: str, raw_comments: list, valid_lin
     if skipped:
         print(f"  Dropped {skipped} comment(s) with invalid file/line references")
 
-    result = forgejo_request(
+    result = platform_request(
         "POST",
         f"repos/{REPO}/pulls/{PR_NUMBER}/reviews",
         {
@@ -631,7 +608,7 @@ def list_pr_comments() -> list:
     all_comments: list = []
     page = 1
     while True:
-        batch = forgejo_request("GET", f"repos/{REPO}/issues/{PR_NUMBER}/comments?limit=50&page={page}")
+        batch = platform_request("GET", f"repos/{REPO}/issues/{PR_NUMBER}/comments?limit=50&page={page}")
         if not batch:
             break
         all_comments.extend(batch)
@@ -646,13 +623,13 @@ def upsert_pr_comment(marker: str, body: str) -> bool:
     for comment in list_pr_comments():
         if comment.get("body", "").startswith(marker):
             comment_id = comment["id"]
-            result = forgejo_request("PATCH", f"repos/{REPO}/issues/comments/{comment_id}", {"body": body})
+            result = platform_request("PATCH", f"repos/{REPO}/issues/comments/{comment_id}", {"body": body})
             if result:
                 print(f"  Updated existing overview comment (id={comment_id})")
                 return True
             return False
 
-    result = forgejo_request("POST", f"repos/{REPO}/issues/{PR_NUMBER}/comments", {"body": body})
+    result = platform_request("POST", f"repos/{REPO}/issues/{PR_NUMBER}/comments", {"body": body})
     if result:
         print(f"  Created overview comment")
         return True
@@ -660,10 +637,10 @@ def upsert_pr_comment(marker: str, body: str) -> bool:
 
 
 def post_commit_status(state: str, description: str) -> None:
-    """Post a commit status to Forgejo (shows in PR checks panel)."""
+    """Post a commit status to the platform (shows in PR checks panel)."""
     if not HEAD_SHA:
         return
-    forgejo_request(
+    platform_request(
         "POST",
         f"repos/{REPO}/statuses/{HEAD_SHA}",
         {
@@ -677,11 +654,11 @@ def post_commit_status(state: str, description: str) -> None:
 
 def ensure_label(name: str, color: str) -> Optional[int]:
     """Get or create a label, returning its ID."""
-    labels = forgejo_request("GET", f"repos/{REPO}/labels") or []
+    labels = platform_request("GET", f"repos/{REPO}/labels") or []
     for lbl in labels:
         if lbl.get("name") == name:
             return lbl["id"]
-    result = forgejo_request("POST", f"repos/{REPO}/labels", {"name": name, "color": color})
+    result = platform_request("POST", f"repos/{REPO}/labels", {"name": name, "color": color})
     return result["id"] if result else None
 
 
@@ -701,10 +678,10 @@ def apply_pr_labels(diff_text: str, changed_files: List[str]) -> None:
             break
 
     # Remove stale size labels first
-    existing = forgejo_request("GET", f"repos/{REPO}/issues/{PR_NUMBER}/labels") or []
+    existing = platform_request("GET", f"repos/{REPO}/issues/{PR_NUMBER}/labels") or []
     stale_ids = [lbl["id"] for lbl in existing if lbl.get("name", "").startswith("size/")]
     for lid in stale_ids:
-        forgejo_request("DELETE", f"repos/{REPO}/issues/{PR_NUMBER}/labels/{lid}")
+        platform_request("DELETE", f"repos/{REPO}/issues/{PR_NUMBER}/labels/{lid}")
 
     size_id = ensure_label(size_name, size_color)
     if size_id:
@@ -729,7 +706,7 @@ def apply_pr_labels(diff_text: str, changed_files: List[str]) -> None:
         if lid: label_ids.append(lid)
 
     if label_ids:
-        forgejo_request("POST", f"repos/{REPO}/issues/{PR_NUMBER}/labels", {"labels": label_ids})
+        platform_request("POST", f"repos/{REPO}/issues/{PR_NUMBER}/labels", {"labels": label_ids})
         print(f"  Applied labels: {size_name}" + (" + content labels" if len(label_ids) > 1 else ""))
 
 
@@ -991,18 +968,7 @@ def run_walkthrough(diff: str, changed_files: List[str], is_draft: bool = False)
     marker = "<!-- groundhog:walkthrough -->"
     sha_short = HEAD_SHA[:8] if HEAD_SHA else "unknown"
 
-    prompt = (
-        "You are a technical writer summarizing a pull request for a code reviewer. "
-        "Return ONLY valid JSON — no markdown fences, no text outside JSON. "
-        'Use this structure: {"summary": "<one paragraph plain-language summary>", '
-        '"files": [{"path": "<file>", "description": "<one line what changed>"}], '
-        '"risks": ["<risk 1>", "<risk 2>"]}\n\n'
-        "Rules:\n"
-        "- summary: one paragraph, plain language — what this PR does and why\n"
-        "- files: every changed file with a one-line description of the change\n"
-        "- risks: up to 5 areas a reviewer should focus on (potential bugs, breaking changes, security concerns)\n"
-        "- Keep everything concise."
-    )
+    prompt = load_prompt("walkthrough", "You are a technical writer summarizing a pull request.")
     user_message = f"PR DIFF:\n\n```diff\n{diff[:MAX_DIFF_BYTES]}\n```"
 
     print("\nGenerating PR walkthrough...")
@@ -1061,21 +1027,13 @@ def run_describe(diff: str, force: bool = False) -> None:
         print("  PR description already exists and wasn't generated by Groundhog — skipping.")
         return
 
-    prompt = (
-        "You are a technical writer. Summarize the changes in this PR diff. "
-        "Return a markdown PR description with:\n"
-        "1. **Summary**: High-level overview of the goal.\n"
-        "2. **What's Changed**: Bulleted list of key functional and technical changes.\n"
-        "3. **How it Works**: Brief technical explanation of the implementation.\n"
-        "4. **Impact**: Potential risks, breaking changes, or follow-up tasks.\n\n"
-        "Keep it professional and concise. Return ONLY the markdown description."
-    )
+    prompt = load_prompt("describe", "You are a technical writer summarizing a pull request.")
     user_message = f"PR DIFF:\n\n```diff\n{diff}\n```"
     print("\nGenerating automated PR description...")
     content = call_llm(prompt, user_message, max_tokens=1500)
     if content:
         body = f"{marker}\n\n{content.strip()}"
-        result = forgejo_request("PATCH", f"repos/{REPO}/pulls/{PR_NUMBER}", {"body": body})
+        result = platform_request("PATCH", f"repos/{REPO}/pulls/{PR_NUMBER}", {"body": body})
         if result:
             print("  Successfully updated PR description.")
 
@@ -1087,7 +1045,7 @@ def run_ask(question: str, diff: str, files: List[str]) -> None:
 
     context = gather_context(files, MAX_DIFF_BYTES, diff_text=diff)
 
-    prompt = "You are a senior developer answering a question about a pull request."
+    prompt = load_prompt("ask", "You are a senior developer answering a question about a pull request.")
     user_message = (
         f"User question: {question}\n\n"
         f"FULL FILE CONTEXT:\n\n{context}\n\n"
@@ -1105,18 +1063,18 @@ def run_ask(question: str, diff: str, files: List[str]) -> None:
     print(f"\nAnswering question: {question}...")
     answer = call_llm(prompt, user_message, max_tokens=1500)
     if answer:
-        forgejo_request("POST", f"repos/{REPO}/issues/{PR_NUMBER}/comments", {"body": answer})
+        platform_request("POST", f"repos/{REPO}/issues/{PR_NUMBER}/comments", {"body": answer})
         print("  Posted answer as a comment.")
 
 
 def get_review_comment(comment_id: str) -> Optional[dict]:
     """Fetch a single PR review comment by ID."""
-    return forgejo_request("GET", f"repos/{REPO}/pulls/comments/{comment_id}")
+    return platform_request("GET", f"repos/{REPO}/pulls/comments/{comment_id}")
 
 
 def reply_to_review_comment(comment_id: str, body: str) -> bool:
     """Post a reply to an inline PR review comment thread."""
-    result = forgejo_request(
+    result = platform_request(
         "POST",
         f"repos/{REPO}/pulls/comments/{comment_id}/replies",
         {"body": body},
@@ -1165,7 +1123,7 @@ def run_reply(question: str, diff: str, files: List[str]) -> None:
     if COMMENT_ID:
         replied = reply_to_review_comment(COMMENT_ID, answer)
     if not replied:
-        forgejo_request("POST", f"repos/{REPO}/issues/{PR_NUMBER}/comments", {"body": answer})
+        platform_request("POST", f"repos/{REPO}/issues/{PR_NUMBER}/comments", {"body": answer})
     print("  Posted reply.")
 
 
@@ -1173,13 +1131,7 @@ def run_test(focus: str, diff: str, files: List[str]) -> None:
     """Generate test cases for the changed code and post as a PR comment."""
     context = gather_context(files, MAX_DIFF_BYTES)
 
-    system_prompt = (
-        "You are a senior developer specializing in test-driven development. "
-        "Given a PR diff, generate concrete, runnable test cases for the changed code. "
-        "Use the actual testing framework already present in the codebase. "
-        "Focus on edge cases, error paths, and any new behaviour introduced by the diff. "
-        "Format your response as markdown with a brief explanation followed by fenced code blocks."
-    )
+    system_prompt = load_prompt("test", "You are a senior developer specializing in test-driven development.")
 
     focus_line = f"Focus on: {focus}\n\n" if focus else ""
     user_message = (
